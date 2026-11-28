@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.FormatSize
 import androidx.compose.material.icons.outlined.Summarize
 import androidx.compose.material.icons.outlined.MoreVert
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RecordVoiceOver
 import androidx.compose.material.icons.outlined.Translate
@@ -110,6 +111,8 @@ internal fun ReaderChrome(
     onTts: () -> Unit,
     onSummary: (() -> Unit)? = null,
     summaryActive: Boolean = false,
+    onMemory: (() -> Unit)? = null,
+    memoryActive: Boolean = false,
     onTranslation: () -> Unit,
     onStyle: () -> Unit,
     onMore: () -> Unit,
@@ -185,6 +188,19 @@ internal fun ReaderChrome(
                             busy = retranslateBusy,
                             busyDescription = stringResource(R.string.rd_translation_loading),
                             onClick = onRetranslate,
+                        )
+                    }
+                    if (onMemory != null) {
+                        ReaderIconButton(
+                            icon = androidx.compose.material.icons.Icons.Outlined.Psychology,
+                            contentDescription = stringResource(R.string.rd_memory),
+                            tint = if (memoryActive) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            selected = memoryActive,
+                            onClick = onMemory,
                         )
                     }
                     ReaderIconButton(

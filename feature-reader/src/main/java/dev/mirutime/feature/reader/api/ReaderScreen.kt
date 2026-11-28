@@ -117,6 +117,15 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
+data class ReaderMemorySheetArgs(
+    val document: ReaderDocument,
+    val translations: Map<Int, String>?,
+    val translationEnabled: Boolean,
+    val translationStatus: ReaderTranslationStatus?,
+    val activeBlockIndex: Int,
+    val onDismiss: () -> Unit,
+)
+
 @Composable
 fun ReaderScreen(
     bookUrl: String,
@@ -139,6 +148,8 @@ fun ReaderScreen(
     saveChapterSummary: ((chapterUrl: String, summary: String) -> Unit)? = null,
     summarizeChapter: (suspend (String) -> Result<String>)? = null,
     playSummary: ((String) -> Unit)? = null,
+    memorySheet: (@Composable (ReaderMemorySheetArgs) -> Unit)? = null,
+    autoAnalyzeChapter: (suspend (document: ReaderDocument, translations: Map<Int, String>?) -> Unit)? = null,
 ) {
     val store: ReaderSessionStore = graph.session
     val state by store.state.collectAsState()
@@ -622,6 +633,30 @@ fun ReaderScreen(
         )
 
     val activeTranslationStatusForSummary = visibleTranslations[activeChapterUrlForSummary]?.status
+    val activeTranslationStatusForMemory = activeDocument?.chapterUrl?.let { visibleTranslations[it]?.status }
+    LaunchedEffect(
+        activeDocument?.chapterUrl,
+        activeDocument?.revision,
+        activeTranslationStatusForMemory,
+        mode != null,
+        autoAnalyzeChapter != null,
+    ) {
+        val doc = activeDocument ?: return@LaunchedEffect
+        val analyzer = autoAnalyzeChapter ?: return@LaunchedEffect
+        if (isManga) return@LaunchedEffect
+        val needsTranslation = mode?.hasPair == true && !doc.translationOnly
+        val entry = visibleTranslations[doc.chapterUrl]
+        if (needsTranslation && entry?.status != ReaderTranslationStatus.Ready) return@LaunchedEffect
+        delay(2_000L)
+        try {
+            analyzer(doc, if (doc.translationOnly) null else entry?.translations)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            // Silent background memory update: never interrupt reading.
+        }
+    }
+
     val translationFailedMessage = stringResource(R.string.rd_summary_translation_failed)
     val summaryEmptyMessage = stringResource(R.string.rd_summary_empty)
     LaunchedEffect(
@@ -1524,6 +1559,13 @@ fun ReaderScreen(
                 } else null,
                 summaryActive = savedSummaryForActive != null ||
                     activeTab == dev.mirutime.feature.reader.ui.ReaderChapterTab.Summary,
+                onMemory = if (!isManga && activeDocument != null && memorySheet != null) {
+                    {
+                        chromeVisible = false
+                        panel = ReaderPanel.Memory
+                    }
+                } else null,
+                memoryActive = panel == ReaderPanel.Memory,
                 manga = isManga,
                 mangaPage = mangaPage,
                 mangaPageCount = mangaPages.size,
@@ -1736,10 +1778,31 @@ fun ReaderScreen(
         onDismiss = { panel = null },
         bookUrl = bookUrl,
         onOpenRegex = onOpenRegex,
+        onOpenMemory = if (!isManga && activeDocument != null && memorySheet != null) {
+            {
+                chromeVisible = false
+                panel = ReaderPanel.Memory
+            }
+        } else null,
         mode = state.mode,
         onModeChange = store::setMode,
         assets = graph.assets,
         translationPanel = translationPanel,
+        memoryPanel = if (!isManga && activeDocument != null && memorySheet != null) {
+            { dismiss ->
+                val entry = visibleTranslations[activeDocument.chapterUrl]
+                memorySheet(
+                    ReaderMemorySheetArgs(
+                        document = activeDocument,
+                        translations = entry?.translations,
+                        translationEnabled = mode != null,
+                        translationStatus = entry?.status,
+                        activeBlockIndex = state.anchor?.blockId?.index ?: 0,
+                        onDismiss = dismiss,
+                    ),
+                )
+            }
+        } else null,
         showMode = !isManga,
         manga = isManga,
         mangaStyle = mangaStyle,

@@ -1804,4 +1804,10 @@
     <string name="opds_reason_subscribe">subscription required</string>
     <string name="opds_reason_indirect">only behind a landing page</string>
     <string name="opds_reason_unsupported">format not supported</string>
+    <string name="tool_memory">Novel Memory</string>
+    <string name="tool_memory_desc">Characters, relationships &amp; storyline across this book</string>
+    <string name="memory_header_title">Novel Memory</string>
+    <string name="memory_header_desc">Characters, relationships and plot progression</string>
+    <string name="memory_badge_on_fmt">On · %1$d</string>
+    <string name="memory_badge_count_fmt">%1$d characters</string>
 </resources>

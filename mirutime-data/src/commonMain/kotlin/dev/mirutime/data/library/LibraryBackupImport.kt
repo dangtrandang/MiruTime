@@ -485,6 +485,36 @@ private suspend fun importLibraryBackupRows(
         ttsCount++
     }
 
+    forEachOffsetPage(pageSize, source::backupNovelCharacters) { row ->
+        val bookId = bookIds[row.bookId] ?: return@forEachOffsetPage
+        val existing = target.novelCharacter(bookId, row.characterId)
+        if (existing?.lockedByUser != true) {
+            target.upsertNovelCharacter(row.copy(bookId = bookId))
+        }
+    }
+    forEachOffsetPage(pageSize, source::backupNovelCharacterStates) { row ->
+        val bookId = bookIds[row.bookId] ?: return@forEachOffsetPage
+        target.upsertNovelCharacterState(row.copy(bookId = bookId))
+    }
+    forEachOffsetPage(pageSize, source::backupNovelRelations) { row ->
+        val bookId = bookIds[row.bookId] ?: return@forEachOffsetPage
+        target.upsertNovelRelation(row.copy(bookId = bookId))
+    }
+    forEachPage(pageSize, NovelEventEntity::id, source::backupNovelEvents) { row ->
+        val bookId = bookIds[row.bookId] ?: return@forEachPage
+        target.upsertNovelEvent(row.copy(id = 0, bookId = bookId))
+    }
+    forEachOffsetPage(pageSize, source::backupNovelWorldNotes) { row ->
+        val bookId = bookIds[row.bookId] ?: return@forEachOffsetPage
+        target.upsertNovelWorldNote(row.copy(bookId = bookId))
+    }
+    forEachOffsetPage(pageSize, source::backupChapterAudioScripts) { row ->
+        val chapterId = chapterIds[row.chapterId] ?: return@forEachOffsetPage
+        if (target.chapterAudioScript(chapterId) == null) {
+            target.upsertChapterAudioScript(row.copy(chapterId = chapterId))
+        }
+    }
+
     if (journalId != null) {
         // Reserved restore journal inside the same transaction. Recovery uses
         // its primary key to tell "committed but marker missing" from "rolled

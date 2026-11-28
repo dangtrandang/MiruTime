@@ -1785,4 +1785,10 @@
     <string name="book_action_reload_chapters">Phân tích lại toàn bộ chương</string>
     <string name="book_cover_updated">Đã cập nhật bìa</string>
     <string name="book_cover_reset">Bìa đã được đặt lại về ban đầu</string>
+    <string name="tool_memory">Trí nhớ truyện</string>
+    <string name="tool_memory_desc">Nhân vật, quan hệ &amp; diễn biến xuyên suốt bộ truyện</string>
+    <string name="memory_header_title">Trí nhớ truyện</string>
+    <string name="memory_header_desc">Nhân vật, mối quan hệ và diễn biến toàn bộ truyện</string>
+    <string name="memory_badge_on_fmt">Bật · %1$d</string>
+    <string name="memory_badge_count_fmt">%1$d nhân vật</string>
 </resources>

@@ -650,6 +650,9 @@ class MiruApp : Application(), SingletonImageLoader.Factory {
     val translationGraph: TranslationGraph by lazy {
         TranslationGraph(this, pluginGraph.cfGate, pluginGraph.plainEngine)
     }
+    val novelMemoryService: dev.mirutime.app.features.memory.data.NovelMemoryService by lazy {
+        dev.mirutime.app.features.memory.data.NovelMemoryService(this, libraryRepository, translationGraph)
+    }
 
     // The isolated PDF renderer process instantiates this Application too, so
     // its initialisation must be skipped there (SharedPreferences is closed to

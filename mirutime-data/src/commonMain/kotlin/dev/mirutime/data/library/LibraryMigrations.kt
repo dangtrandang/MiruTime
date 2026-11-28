@@ -84,6 +84,15 @@ object LibraryMigrations {
         migrateV14ToV15(connection)
     }
 
+    /**
+     * Schema v16: additive Novel Memory tables (`novel_characters`,
+     * `novel_character_states`, `novel_relations`, `novel_events`,
+     * `novel_world_notes`) and `chapter_audio_scripts`.
+     */
+    val MIGRATION_15_16: Migration = Migration(15, 16) { connection ->
+        migrateV15ToV16(connection)
+    }
+
     val ALL: Array<Migration> =
         arrayOf(
             MIGRATION_6_7,
@@ -95,6 +104,7 @@ object LibraryMigrations {
             MIGRATION_12_13,
             MIGRATION_13_14,
             MIGRATION_14_15,
+            MIGRATION_15_16,
         )
 }
 
@@ -182,6 +192,7 @@ private fun migrateBackupSteps(connection: SQLiteConnection, fromVersion: Int) {
     if (fromVersion < 13) migrateV12ToV13(connection)
     if (fromVersion < 14) migrateV13ToV14(connection)
     if (fromVersion < 15) migrateV14ToV15(connection)
+    if (fromVersion < 16) migrateV15ToV16(connection)
 }
 
 private fun migrateV6ToV7(connection: SQLiteConnection) {
@@ -459,6 +470,129 @@ private fun migrateV14ToV15(connection: SQLiteConnection) {
     }
 }
 
+private fun migrateV15ToV16(connection: SQLiteConnection) {
+    connection.exec(
+        "CREATE TABLE IF NOT EXISTS `novel_characters` (" +
+            "`bookId` INTEGER NOT NULL, " +
+            "`characterId` TEXT NOT NULL, " +
+            "`canonicalName` TEXT NOT NULL, " +
+            "`aliasesJson` TEXT NOT NULL, " +
+            "`gender` TEXT NOT NULL, " +
+            "`roleTier` TEXT NOT NULL, " +
+            "`traits` TEXT NOT NULL, " +
+            "`voiceProfile` TEXT NOT NULL, " +
+            "`userVoiceId` TEXT, " +
+            "`voiceDisabled` INTEGER NOT NULL, " +
+            "`firstSeenChapter` INTEGER NOT NULL, " +
+            "`lastSeenChapter` INTEGER NOT NULL, " +
+            "`lockedByUser` INTEGER NOT NULL, " +
+            "`mergedIntoId` TEXT, " +
+            "`updatedAt` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`bookId`, `characterId`), " +
+            "FOREIGN KEY(`bookId`) REFERENCES `books`(`bookId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    )
+    connection.exec(
+        "CREATE INDEX IF NOT EXISTS `index_novel_characters_bookId_lastSeenChapter` " +
+            "ON `novel_characters` (`bookId`, `lastSeenChapter`)",
+    )
+    connection.exec(
+        "CREATE INDEX IF NOT EXISTS `index_novel_characters_bookId_mergedIntoId` " +
+            "ON `novel_characters` (`bookId`, `mergedIntoId`)",
+    )
+
+    connection.exec(
+        "CREATE TABLE IF NOT EXISTS `novel_character_states` (" +
+            "`bookId` INTEGER NOT NULL, " +
+            "`characterId` TEXT NOT NULL, " +
+            "`effectiveFromChapter` INTEGER NOT NULL, " +
+            "`affiliation` TEXT NOT NULL, " +
+            "`location` TEXT NOT NULL, " +
+            "`status` TEXT NOT NULL, " +
+            "`goal` TEXT NOT NULL, " +
+            "`basis` TEXT NOT NULL, " +
+            "`confidence` TEXT NOT NULL, " +
+            "`lockedByUser` INTEGER NOT NULL, " +
+            "`updatedAt` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`bookId`, `characterId`, `effectiveFromChapter`), " +
+            "FOREIGN KEY(`bookId`) REFERENCES `books`(`bookId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    )
+    connection.exec(
+        "CREATE INDEX IF NOT EXISTS `index_novel_character_states_bookId_effectiveFromChapter` " +
+            "ON `novel_character_states` (`bookId`, `effectiveFromChapter`)",
+    )
+
+    connection.exec(
+        "CREATE TABLE IF NOT EXISTS `novel_relations` (" +
+            "`bookId` INTEGER NOT NULL, " +
+            "`fromId` TEXT NOT NULL, " +
+            "`toId` TEXT NOT NULL, " +
+            "`effectiveFromChapter` INTEGER NOT NULL, " +
+            "`relationLabel` TEXT NOT NULL, " +
+            "`basis` TEXT NOT NULL, " +
+            "`confidence` TEXT NOT NULL, " +
+            "`lockedByUser` INTEGER NOT NULL, " +
+            "`updatedAt` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`bookId`, `fromId`, `toId`, `effectiveFromChapter`), " +
+            "FOREIGN KEY(`bookId`) REFERENCES `books`(`bookId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    )
+    connection.exec(
+        "CREATE INDEX IF NOT EXISTS `index_novel_relations_bookId_effectiveFromChapter` " +
+            "ON `novel_relations` (`bookId`, `effectiveFromChapter`)",
+    )
+
+    connection.exec(
+        "CREATE TABLE IF NOT EXISTS `novel_events` (" +
+            "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+            "`bookId` INTEGER NOT NULL, " +
+            "`chapterIndex` INTEGER NOT NULL, " +
+            "`kind` TEXT NOT NULL, " +
+            "`summary` TEXT NOT NULL, " +
+            "`involvedIdsJson` TEXT NOT NULL, " +
+            "`basis` TEXT NOT NULL, " +
+            "`confidence` TEXT NOT NULL, " +
+            "`updatedAt` INTEGER NOT NULL, " +
+            "FOREIGN KEY(`bookId`) REFERENCES `books`(`bookId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    )
+    connection.exec(
+        "CREATE INDEX IF NOT EXISTS `index_novel_events_bookId_chapterIndex` " +
+            "ON `novel_events` (`bookId`, `chapterIndex`)",
+    )
+
+    connection.exec(
+        "CREATE TABLE IF NOT EXISTS `novel_world_notes` (" +
+            "`bookId` INTEGER NOT NULL, " +
+            "`noteId` TEXT NOT NULL, " +
+            "`effectiveFromChapter` INTEGER NOT NULL, " +
+            "`category` TEXT NOT NULL, " +
+            "`name` TEXT NOT NULL, " +
+            "`summary` TEXT NOT NULL, " +
+            "`basis` TEXT NOT NULL, " +
+            "`confidence` TEXT NOT NULL, " +
+            "`lockedByUser` INTEGER NOT NULL, " +
+            "`updatedAt` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`bookId`, `noteId`, `effectiveFromChapter`), " +
+            "FOREIGN KEY(`bookId`) REFERENCES `books`(`bookId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    )
+    connection.exec(
+        "CREATE INDEX IF NOT EXISTS `index_novel_world_notes_bookId_effectiveFromChapter` " +
+            "ON `novel_world_notes` (`bookId`, `effectiveFromChapter`)",
+    )
+
+    connection.exec(
+        "CREATE TABLE IF NOT EXISTS `chapter_audio_scripts` (" +
+            "`chapterId` INTEGER NOT NULL, " +
+            "`sourceHash` TEXT NOT NULL, " +
+            "`schemaVersion` INTEGER NOT NULL, " +
+            "`scenesJson` TEXT NOT NULL, " +
+            "`dialoguesJson` TEXT NOT NULL, " +
+            "`bgmMood` TEXT, " +
+            "`ambience` TEXT, " +
+            "`updatedAt` INTEGER NOT NULL, " +
+            "PRIMARY KEY(`chapterId`), " +
+            "FOREIGN KEY(`chapterId`) REFERENCES `chapters`(`chapterId`) ON UPDATE NO ACTION ON DELETE CASCADE )",
+    )
+}
+
 /**
  * Room refuses to open a migrated file whose `room_master_table` still carries
  * an older hash. The live import opens the staged database through Room, so the
@@ -469,7 +603,7 @@ private fun updateRoomIdentity(connection: SQLiteConnection) {
     if (!connection.tableExists("room_master_table")) return
     connection.exec(
         "INSERT OR REPLACE INTO room_master_table (id, identity_hash) " +
-            "VALUES (42, '$V15_IDENTITY_HASH')",
+            "VALUES (42, '$V16_IDENTITY_HASH')",
     )
 }
 
@@ -569,6 +703,18 @@ internal fun verifyRestoredDatabase(connection: SQLiteConnection, expectedVersio
             }
         }
     }
+    if (expectedVersion >= 16) {
+        REQUIRED_V16_TABLES.forEach { table ->
+            if (!connection.tableExists(table)) {
+                error("Migrated database is missing table $table")
+            }
+        }
+        REQUIRED_V16_INDEXES.forEach { (index, table) ->
+            if (!connection.indexExists(index, table)) {
+                error("Migrated database is missing index $index on $table")
+            }
+        }
+    }
 }
 
 private const val V9_IDENTITY_HASH = "117dd4519b1602322a7e187aa9956185"
@@ -576,6 +722,7 @@ private const val V10_IDENTITY_HASH = "5290005f22d81a551a46b9dd80932d07"
 private const val V11_IDENTITY_HASH = "a2fd3b84ea24a48d3ef9e35e589a2271"
 private const val V12_IDENTITY_HASH = "0eb1c3b620a09fa57dfa6c2adfb95bb0"
 private const val V15_IDENTITY_HASH = "eda5efe50696938c4593af4313d3ee3e"
+private const val V16_IDENTITY_HASH = "7756714cc1c86326e507982419c26cd7"
 
 private val REQUIRED_V7_TABLES = listOf(
     "books",
@@ -645,6 +792,24 @@ private val REQUIRED_V14_COLUMNS = mapOf(
 
 private val REQUIRED_V15_COLUMNS = mapOf(
     "book_translations" to listOf("genresJson", "genresSourceJson"),
+)
+
+private val REQUIRED_V16_TABLES = listOf(
+    "novel_characters",
+    "novel_character_states",
+    "novel_relations",
+    "novel_events",
+    "novel_world_notes",
+    "chapter_audio_scripts",
+)
+
+private val REQUIRED_V16_INDEXES = mapOf(
+    "index_novel_characters_bookId_lastSeenChapter" to "novel_characters",
+    "index_novel_characters_bookId_mergedIntoId" to "novel_characters",
+    "index_novel_character_states_bookId_effectiveFromChapter" to "novel_character_states",
+    "index_novel_relations_bookId_effectiveFromChapter" to "novel_relations",
+    "index_novel_events_bookId_chapterIndex" to "novel_events",
+    "index_novel_world_notes_bookId_effectiveFromChapter" to "novel_world_notes",
 )
 
 private fun SQLiteConnection.exec(sql: String) {

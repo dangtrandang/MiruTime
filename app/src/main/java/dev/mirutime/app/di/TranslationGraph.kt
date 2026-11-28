@@ -88,6 +88,27 @@ class TranslationGraph(context: Context, gate: CfGate, engine: HttpClientEngine)
             .summarize(text, targetLanguage)
     }
 
+    /**
+     * Standalone AudioDirector analysis for Novel Memory & scene/speaker detection.
+     * Never shares prompts, caches, or error state with the translation pipeline.
+     */
+    suspend fun analyzeChapterForMemory(
+        chapterIndex: Int,
+        blocks: List<dev.mirutime.translator.director.DirectorInputBlock>,
+        activeContext: String,
+        targetLanguage: String,
+    ): Result<dev.mirutime.translator.director.AudioDirectorOutput> {
+        val config = resolveProviderConfigs(settingsSnapshot())
+            .first { it.provider == dev.mirutime.translator.ProviderId.GEMINI }
+        return dev.mirutime.translator.director.GeminiAudioDirector(http, config)
+            .analyzeChapter(
+                chapterIndex = chapterIndex,
+                blocks = blocks,
+                activeContext = activeContext,
+                targetLanguage = targetLanguage,
+            )
+    }
+
     private fun endpointError(url: String) = translationUrlError(
         url = url,
         openAiBaseUrl = AppSettings.openAiBaseUrl,

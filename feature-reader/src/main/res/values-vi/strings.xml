@@ -177,4 +177,6 @@
     <string name="rd_summary_resume">Tiếp tục</string>
     <string name="rd_summary_next_chapter">Nghe tóm tắt chương sau</string>
     <string name="rd_summary_auto_next">Tự tóm tắt &amp; nghe chương sau</string>
+    <string name="rd_memory">Trí nhớ truyện</string>
+    <string name="rd_memory_desc">Nhân vật, quan hệ và bối cảnh của bộ truyện</string>
 </resources>

@@ -1728,6 +1728,107 @@ class LibraryRepository(
                 pagePathsJson = bookRows.mapNotNull { it.pagePathsJson.cleanPath() }.distinct(),
             )
         }
+
+    // --- Novel Memory & AudioDirector persistence (v16) ----------------------
+
+    suspend fun novelCharacters(bookId: Long, includeMerged: Boolean = false): List<NovelCharacterEntity> =
+        dao.novelCharacters(bookId).let { rows ->
+            if (includeMerged) rows else rows.filter { it.mergedIntoId == null }
+        }
+
+    suspend fun novelCharacter(bookId: Long, characterId: String): NovelCharacterEntity? =
+        dao.novelCharacter(bookId, characterId)
+
+    suspend fun saveNovelCharacter(character: NovelCharacterEntity) =
+        dao.upsertNovelCharacter(character)
+
+    suspend fun deleteNovelCharacter(bookId: Long, characterId: String) {
+        dao.deleteNovelCharacterStates(bookId, characterId)
+        dao.deleteNovelRelationsInvolving(bookId, characterId)
+        dao.deleteNovelCharacter(bookId, characterId)
+    }
+
+    suspend fun mergeNovelCharacters(
+        bookId: Long,
+        sourceId: String,
+        targetId: String,
+        now: Long,
+    ): Boolean = dao.mergeNovelCharacters(bookId, sourceId, targetId, now)
+
+    suspend fun novelCharacterStatesUpTo(
+        bookId: Long,
+        upToChapter: Int,
+    ): List<NovelCharacterStateEntity> = dao.novelCharacterStatesUpTo(bookId, upToChapter)
+
+    suspend fun saveNovelCharacterState(state: NovelCharacterStateEntity) =
+        dao.upsertNovelCharacterState(state)
+
+    suspend fun novelRelationsUpTo(
+        bookId: Long,
+        upToChapter: Int,
+    ): List<NovelRelationEntity> = dao.novelRelationsUpTo(bookId, upToChapter)
+
+    suspend fun saveNovelRelation(relation: NovelRelationEntity) =
+        dao.upsertNovelRelation(relation)
+
+    suspend fun deleteNovelRelation(
+        bookId: Long,
+        fromId: String,
+        toId: String,
+        effectiveFromChapter: Int,
+    ) = dao.deleteNovelRelation(bookId, fromId, toId, effectiveFromChapter)
+
+    suspend fun novelEventsUpTo(
+        bookId: Long,
+        upToChapter: Int,
+        limit: Int = 50,
+    ): List<NovelEventEntity> = dao.novelEventsUpTo(bookId, upToChapter, limit)
+
+    suspend fun deleteNovelEvent(id: Long) = dao.deleteNovelEvent(id)
+
+    suspend fun novelWorldNotesUpTo(
+        bookId: Long,
+        upToChapter: Int,
+    ): List<NovelWorldNoteEntity> = dao.novelWorldNotesUpTo(bookId, upToChapter)
+
+    suspend fun saveNovelWorldNote(note: NovelWorldNoteEntity) =
+        dao.upsertNovelWorldNote(note)
+
+    suspend fun deleteNovelWorldNote(bookId: Long, noteId: String, effectiveFromChapter: Int) =
+        dao.deleteNovelWorldNote(bookId, noteId, effectiveFromChapter)
+
+    suspend fun chapterAudioScript(chapterId: Long): ChapterAudioScriptEntity? =
+        dao.chapterAudioScript(chapterId)
+
+    suspend fun scriptedChapterIdsForBook(bookId: Long): Set<Long> =
+        dao.scriptedChapterIdsForBook(bookId).toSet()
+
+    suspend fun applyChapterDirectorAnalysis(
+        bookId: Long,
+        chapterIndex: Int,
+        now: Long,
+        script: ChapterAudioScriptEntity,
+        delta: NovelMemoryDeltaInput,
+        rewriteScript: ((Map<String, String>) -> ChapterAudioScriptEntity)? = null,
+    ): NovelMemoryMergePlan = bookLocks.withLock(bookLocks.bookKey(bookId)) {
+        val existingChars = dao.novelCharacters(bookId)
+        val existingStates = dao.novelCharacterStatesAt(bookId, chapterIndex)
+        val existingRelations = dao.novelRelationsAt(bookId, chapterIndex)
+        val existingNotes = dao.novelWorldNotesAt(bookId, chapterIndex)
+        val plan = NovelMemoryMergeGuard.planMerge(
+            bookId = bookId,
+            chapterIndex = chapterIndex,
+            now = now,
+            delta = delta,
+            existingCharacters = existingChars,
+            existingStatesAtChapter = existingStates,
+            existingRelationsAtChapter = existingRelations,
+            existingWorldNotesAtChapter = existingNotes,
+        )
+        val finalScript = rewriteScript?.invoke(plan.resolvedIdMap) ?: script
+        dao.commitChapterDirectorAnalysis(bookId, chapterIndex, finalScript, plan)
+        plan
+    }
 }
 
 private fun String?.cleanPath(): String? = this?.trim()?.takeIf { it.isNotEmpty() }

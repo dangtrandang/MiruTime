@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Rule
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -36,7 +37,7 @@ import dev.mirutime.uikit.SheetSection
 import kotlinx.coroutines.flow.StateFlow
 
 // One reader panel at a time; every panel is the standard 70%-capped sheet.
-enum class ReaderPanel { Style, More, Translation, Tts }
+enum class ReaderPanel { Style, More, Translation, Tts, Memory }
 
 @Composable
 fun ReaderPanelHost(
@@ -50,10 +51,12 @@ fun ReaderPanelHost(
     onDismiss: () -> Unit,
     bookUrl: String,
     onOpenRegex: (String) -> Unit,
+    onOpenMemory: (() -> Unit)? = null,
     mode: ReaderMode,
     onModeChange: (ReaderMode) -> Unit,
     assets: ReaderAssetPort,
     translationPanel: @Composable (bookUrl: String, onDismiss: () -> Unit) -> Unit,
+    memoryPanel: (@Composable (onDismiss: () -> Unit) -> Unit)? = null,
     showMode: Boolean = true,
     manga: Boolean = false,
     mangaStyle: MangaReaderStyle = MangaReaderStyle.Default,
@@ -108,6 +111,7 @@ fun ReaderPanelHost(
                 onDismiss = onDismiss,
                 bookUrl = bookUrl,
                 onOpenRegex = onOpenRegex,
+                onOpenMemory = onOpenMemory,
                 mode = mode,
                 onModeChange = onModeChange,
                 showMode = showMode,
@@ -115,6 +119,9 @@ fun ReaderPanelHost(
         }
         ReaderPanel.Translation -> if (!manga) {
             translationPanel(bookUrl, onDismiss)
+        }
+        ReaderPanel.Memory -> if (!manga && memoryPanel != null) {
+            memoryPanel(onDismiss)
         }
         ReaderPanel.Tts -> if (!manga) {
             TtsSettingsPanel(
@@ -278,6 +285,7 @@ private fun ReaderMorePanel(
     onDismiss: () -> Unit,
     bookUrl: String,
     onOpenRegex: (String) -> Unit,
+    onOpenMemory: (() -> Unit)? = null,
     mode: ReaderMode,
     onModeChange: (ReaderMode) -> Unit,
     showMode: Boolean,
@@ -295,6 +303,17 @@ private fun ReaderMorePanel(
         },
     ) {
         SheetSection(title = stringResource(R.string.rd_tools)) {
+            if (onOpenMemory != null) {
+                MiruActionRow(
+                    icon = Icons.Outlined.Psychology,
+                    title = stringResource(R.string.rd_memory),
+                    subtitle = stringResource(R.string.rd_memory_desc),
+                    onClick = {
+                        onDismiss()
+                        onOpenMemory()
+                    },
+                )
+            }
             MiruActionRow(
                 icon = Icons.AutoMirrored.Filled.Rule,
                 title = stringResource(R.string.rd_regex),

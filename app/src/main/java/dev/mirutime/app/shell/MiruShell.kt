@@ -491,6 +491,20 @@ fun MiruShell(
             val onUpdates = route == "updates"
             val onHistory = route == "history"
             val onMigration = route == MigrationRoutes.Screen
+            val onNovelMemory = route?.startsWith("memory") == true
+            val memoryNovelTitle = if (onNovelMemory) {
+                entry?.arguments?.getString("novel")
+                    ?.let(Uri::decode)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { key ->
+                        bookHeaderTitle(
+                            snapshotTitle = BookPageSnapshotStore.titleFor(key),
+                            indexTitle = PluginBookIndex.displayTitle(key),
+                        )
+                    }
+            } else {
+                null
+            }
             // A plugin catalogue registers its reload in the screen; the header
             // shows it only while that catalogue is the current route, so a
             // lambda left over from a screen in transition cannot fire.
@@ -511,10 +525,12 @@ fun MiruShell(
                 Box(
                     modifier = Modifier
                         .matchParentSize()
-                        .background(miruTopVeilBrush(opaque = onMigration || bookTitle != null)),
+                        .background(miruTopVeilBrush(opaque = onMigration || onNovelMemory || bookTitle != null)),
                 )
                 AppHeader(
-                    title = webViewHeaderTitle ?: bookTitle ?: sourceName ?: settingsHeader?.let { stringResource(it.first) } ?: if (onGlobalSearch) {
+                    title = webViewHeaderTitle ?: bookTitle ?: sourceName ?: settingsHeader?.let { stringResource(it.first) } ?: if (onNovelMemory) {
+                        stringResource(R.string.memory_header_title)
+                    } else if (onGlobalSearch) {
                         stringResource(R.string.finder_gs_title)
                     } else if (onManageExt) {
                         stringResource(R.string.finder_manage_extensions)
@@ -532,6 +548,8 @@ fun MiruShell(
                         webViewHost.ifBlank { webViewDisplayUrl }
                     } else if (bookTitle != null) {
                         bookUrl?.let { BookPageSnapshotStore.summaryFor(it) }.orEmpty()
+                    } else if (onNovelMemory) {
+                        memoryNovelTitle ?: stringResource(R.string.memory_header_desc)
                     } else if (settingsHeader != null) {
                         stringResource(settingsHeader.second)
                     } else if (sourceName != null) {
@@ -931,6 +949,9 @@ fun MiruShell(
                     onOpenRegex = { novelUrl ->
                         navController.navigate("${SettingsRoutes.Regex}?novel=${Uri.encode(novelUrl)}")
                     },
+                    onOpenMemory = { novelUrl ->
+                        navController.navigate("memory?novel=${Uri.encode(novelUrl)}")
+                    },
                     onOpenWebView = { url, title ->
                         navController.navigate(
                             WebViewRoute.build(
@@ -1094,9 +1115,61 @@ fun MiruShell(
                             .summarizeChapter(text, target)
                     },
                     playSummary = { text -> readerGraph.tts.playSummary(text) },
+                    memorySheet = { args ->
+                        val app = context.applicationContext as dev.mirutime.app.MiruApp
+                        val target = dev.mirutime.app.features.translation.data.activeTranslationMode(bookUrl)
+                            ?.target?.takeIf { it.isNotBlank() }
+                            ?: dev.mirutime.app.features.settings.data.AppSettings.globalTarget
+                        dev.mirutime.app.features.memory.ui.ReaderMemorySheet(
+                            bookUrl = bookUrl,
+                            args = args,
+                            targetLanguage = target,
+                            service = app.novelMemoryService,
+                            onOpenFullMemory = {
+                                navController.navigate("memory?novel=${Uri.encode(bookUrl)}")
+                            },
+                        )
+                    },
+                    autoAnalyzeChapter = { doc, trans ->
+                        val app = context.applicationContext as dev.mirutime.app.MiruApp
+                        if (app.novelMemoryService.isAutoMemoryEnabled(bookUrl)) {
+                            val target = dev.mirutime.app.features.translation.data.activeTranslationMode(bookUrl)
+                                ?.target?.takeIf { it.isNotBlank() }
+                                ?: dev.mirutime.app.features.settings.data.AppSettings.globalTarget
+                            app.novelMemoryService.analyzeChapter(
+                                bookUrl = bookUrl,
+                                chapterIndex = doc.chapterIndex,
+                                chapterUrl = doc.chapterUrl,
+                                document = doc,
+                                translations = trans,
+                                targetLanguage = target,
+                                force = false,
+                            )
+                        }
+                    },
                     translationPanel = { url, dismiss ->
                         AppReaderTranslationPanel(url, dismiss)
                     },
+                )
+            }
+            composable(
+                route = "memory?novel={novel}",
+                arguments = listOf(
+                    navArgument("novel") {
+                        type = NavType.StringType
+                        defaultValue = ""
+                    },
+                ),
+            ) { entry ->
+                val app = context.applicationContext as dev.mirutime.app.MiruApp
+                val novelUrl = entry.arguments?.getString("novel")
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let(Uri::decode)
+                    .orEmpty()
+                dev.mirutime.app.features.memory.ui.NovelMemoryScreen(
+                    bookUrl = novelUrl,
+                    contentPadding = padding,
+                    service = app.novelMemoryService,
                 )
             }
             composable("updates") {

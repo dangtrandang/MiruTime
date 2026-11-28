@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DriveFileMove
 import androidx.compose.material.icons.filled.Download
@@ -364,6 +365,8 @@ internal fun BookScreen(
     libraryProvider: LibraryDataProvider? = null,
     // Opens the per-novel regex rules screen (Settings -> Regex, novel scope).
     onOpenRegex: (bookUrl: String) -> Unit = {},
+    // Opens the book-global Novel Memory screen (characters, relations, plot).
+    onOpenMemory: (bookUrl: String) -> Unit = {},
     // In-app WebView for source-owned flows such as login.
     onOpenWebView: (url: String, title: String) -> Unit = { _, _ -> },
     // Global search screen (Finder tab), opened from the book title.
@@ -1792,8 +1795,19 @@ internal fun BookScreen(
             }
             if (toolsExpanded && !catalogEntry && !isAudioBook) {
                 item {
+                    val memoryService = remember(context) {
+                        (context.applicationContext as? dev.mirutime.app.MiruApp)?.novelMemoryService
+                    }
+                    val memoryEnabledBooks = memoryService?.enabledBooks?.collectAsState()?.value.orEmpty()
+                    val memoryRev = memoryService?.revision?.collectAsState()?.value ?: 0
+                    var memoryCharCount by remember(current.bookUrl) { mutableIntStateOf(0) }
+                    LaunchedEffect(current.bookUrl, memoryRev) {
+                        memoryCharCount = memoryService?.characterCountForBook(current.bookUrl) ?: 0
+                    }
                     ToolsSection(
                         translatorOn = AppSettings.novelTranslation[current.bookUrl]?.enabled == true,
+                        memoryOn = current.bookUrl in memoryEnabledBooks,
+                        memoryCharacterCount = memoryCharCount,
                         regexCount = AppSettings.novelRegexRules[current.bookUrl]
                             .orEmpty()
                             .count { it.enabled },
@@ -1810,6 +1824,7 @@ internal fun BookScreen(
                         migrateEnabled = migration != null && current.inLibrary &&
                             !current.bookUrl.startsWith("local"),
                         onTranslator = { translatorSheetOpen = true },
+                        onMemory = { onOpenMemory(bookUrl) },
                         onEpub = { if (!exportBusy) epubSheetOpen = true },
                         onCbz = { if (!exportBusy) cbzLauncher.launch(null) },
                         onVideoSource = { videoSourceSheetOpen = true },
@@ -3628,6 +3643,8 @@ internal fun ExpandableBody(text: String, collapsedLines: Int) {
 @Composable
 private fun ToolsSection(
     translatorOn: Boolean,
+    memoryOn: Boolean,
+    memoryCharacterCount: Int,
     regexCount: Int,
     epubChapters: Int,
     epubEnabled: Boolean,
@@ -3641,6 +3658,7 @@ private fun ToolsSection(
     cbzProgress: String?,
     migrateEnabled: Boolean,
     onTranslator: () -> Unit,
+    onMemory: () -> Unit,
     onEpub: () -> Unit,
     onCbz: () -> Unit,
     onVideoSource: () -> Unit,
@@ -3658,6 +3676,25 @@ private fun ToolsSection(
             ),
             badgeHighlighted = translatorOn,
             onClick = onTranslator,
+            modifier = modifier,
+        )
+    }
+    val memoryTile: @Composable (Modifier) -> Unit = { modifier ->
+        val memoryBadge = when {
+            memoryOn && memoryCharacterCount > 0 ->
+                stringResource(R.string.memory_badge_on_fmt, memoryCharacterCount)
+            memoryOn -> stringResource(R.string.book_tool_on)
+            memoryCharacterCount > 0 ->
+                stringResource(R.string.memory_badge_count_fmt, memoryCharacterCount)
+            else -> stringResource(R.string.book_tool_off)
+        }
+        MiruToolTile(
+            icon = Icons.Outlined.Psychology,
+            title = stringResource(R.string.tool_memory),
+            subtitle = stringResource(R.string.tool_memory_desc),
+            badge = memoryBadge,
+            badgeHighlighted = memoryOn || memoryCharacterCount > 0,
+            onClick = onMemory,
             modifier = modifier,
         )
     }
@@ -3757,6 +3794,7 @@ private fun ToolsSection(
         if (largeText) {
             Column(verticalArrangement = Arrangement.spacedBy(MiruSpace.S)) {
                 if (textTools) translatorTile(Modifier.fillMaxWidth())
+                if (textTools) memoryTile(Modifier.fillMaxWidth())
                 exportTile(Modifier.fillMaxWidth())
                 if (textTools) regexTile(Modifier.fillMaxWidth())
                 migrateTile(Modifier.fillMaxWidth())
@@ -3767,20 +3805,23 @@ private fun ToolsSection(
                 migrateTile(Modifier.weight(1f))
             }
         } else {
-            Row(horizontalArrangement = Arrangement.spacedBy(MiruSpace.S)) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(MiruSpace.S),
-                ) {
-                    translatorTile(Modifier.fillMaxWidth())
-                    regexTile(Modifier.fillMaxWidth())
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(MiruSpace.S),
-                ) {
-                    exportTile(Modifier.fillMaxWidth())
-                    migrateTile(Modifier.fillMaxWidth())
+            Column(verticalArrangement = Arrangement.spacedBy(MiruSpace.S)) {
+                memoryTile(Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(MiruSpace.S)) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(MiruSpace.S),
+                    ) {
+                        translatorTile(Modifier.fillMaxWidth())
+                        regexTile(Modifier.fillMaxWidth())
+                    }
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(MiruSpace.S),
+                    ) {
+                        exportTile(Modifier.fillMaxWidth())
+                        migrateTile(Modifier.fillMaxWidth())
+                    }
                 }
             }
         }

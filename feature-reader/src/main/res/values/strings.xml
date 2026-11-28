@@ -177,4 +177,6 @@
     <string name="rd_summary_resume">Resume</string>
     <string name="rd_summary_next_chapter">Listen to next chapter</string>
     <string name="rd_summary_auto_next">Auto-summarize &amp; listen next</string>
+    <string name="rd_memory">Novel Memory</string>
+    <string name="rd_memory_desc">Scene context, characters, relations, and storyline</string>
 </resources>

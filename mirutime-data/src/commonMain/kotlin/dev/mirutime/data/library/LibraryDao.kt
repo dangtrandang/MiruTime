@@ -2021,6 +2021,323 @@ interface LibraryDao {
 
     @Query("DELETE FROM source_icons")
     suspend fun deleteSourceIconsCache()
+
+    // --- novel memory & chapter audio scripts (v16) --------------------------
+
+    @Query(
+        "SELECT * FROM novel_characters WHERE bookId = :bookId " +
+            "ORDER BY lastSeenChapter DESC, canonicalName ASC",
+    )
+    suspend fun novelCharacters(bookId: Long): List<NovelCharacterEntity>
+
+    @Query(
+        "SELECT * FROM novel_characters WHERE bookId = :bookId AND characterId = :characterId",
+    )
+    suspend fun novelCharacter(bookId: Long, characterId: String): NovelCharacterEntity?
+
+    @Upsert
+    suspend fun upsertNovelCharacter(character: NovelCharacterEntity)
+
+    @Upsert
+    suspend fun upsertNovelCharacters(characters: List<NovelCharacterEntity>)
+
+    @Query("DELETE FROM novel_characters WHERE bookId = :bookId AND characterId = :characterId")
+    suspend fun deleteNovelCharacter(bookId: Long, characterId: String)
+
+    @Query(
+        "SELECT * FROM novel_character_states WHERE bookId = :bookId " +
+            "AND effectiveFromChapter = :chapterIndex",
+    )
+    suspend fun novelCharacterStatesAt(
+        bookId: Long,
+        chapterIndex: Int,
+    ): List<NovelCharacterStateEntity>
+
+    @Query(
+        """
+        SELECT s.* FROM novel_character_states s
+        INNER JOIN (
+            SELECT characterId, MAX(effectiveFromChapter) AS maxCh
+            FROM novel_character_states
+            WHERE bookId = :bookId AND effectiveFromChapter <= :upToChapter
+            GROUP BY characterId
+        ) latest ON s.characterId = latest.characterId AND s.effectiveFromChapter = latest.maxCh
+        WHERE s.bookId = :bookId
+        """,
+    )
+    suspend fun novelCharacterStatesUpTo(
+        bookId: Long,
+        upToChapter: Int,
+    ): List<NovelCharacterStateEntity>
+
+    @Query("SELECT * FROM novel_character_states WHERE bookId = :bookId AND characterId = :characterId")
+    suspend fun novelCharacterStatesForCharacter(
+        bookId: Long,
+        characterId: String,
+    ): List<NovelCharacterStateEntity>
+
+    @Upsert
+    suspend fun upsertNovelCharacterState(state: NovelCharacterStateEntity)
+
+    @Upsert
+    suspend fun upsertNovelCharacterStates(states: List<NovelCharacterStateEntity>)
+
+    @Query("DELETE FROM novel_character_states WHERE bookId = :bookId AND characterId = :characterId")
+    suspend fun deleteNovelCharacterStates(bookId: Long, characterId: String)
+
+    @Query(
+        "SELECT * FROM novel_relations WHERE bookId = :bookId " +
+            "AND effectiveFromChapter = :chapterIndex",
+    )
+    suspend fun novelRelationsAt(bookId: Long, chapterIndex: Int): List<NovelRelationEntity>
+
+    @Query(
+        """
+        SELECT r.* FROM novel_relations r
+        INNER JOIN (
+            SELECT fromId, toId, MAX(effectiveFromChapter) AS maxCh
+            FROM novel_relations
+            WHERE bookId = :bookId AND effectiveFromChapter <= :upToChapter
+            GROUP BY fromId, toId
+        ) latest ON r.fromId = latest.fromId AND r.toId = latest.toId
+            AND r.effectiveFromChapter = latest.maxCh
+        WHERE r.bookId = :bookId
+        ORDER BY r.effectiveFromChapter DESC
+        """,
+    )
+    suspend fun novelRelationsUpTo(bookId: Long, upToChapter: Int): List<NovelRelationEntity>
+
+    @Query(
+        "SELECT * FROM novel_relations WHERE bookId = :bookId " +
+            "AND (fromId = :characterId OR toId = :characterId)",
+    )
+    suspend fun novelRelationsInvolving(
+        bookId: Long,
+        characterId: String,
+    ): List<NovelRelationEntity>
+
+    @Upsert
+    suspend fun upsertNovelRelation(relation: NovelRelationEntity)
+
+    @Upsert
+    suspend fun upsertNovelRelations(relations: List<NovelRelationEntity>)
+
+    @Query(
+        "DELETE FROM novel_relations WHERE bookId = :bookId AND fromId = :fromId " +
+            "AND toId = :toId AND effectiveFromChapter = :effectiveFromChapter",
+    )
+    suspend fun deleteNovelRelation(
+        bookId: Long,
+        fromId: String,
+        toId: String,
+        effectiveFromChapter: Int,
+    )
+
+    @Query(
+        "DELETE FROM novel_relations WHERE bookId = :bookId " +
+            "AND (fromId = :characterId OR toId = :characterId)",
+    )
+    suspend fun deleteNovelRelationsInvolving(bookId: Long, characterId: String)
+
+    @Query(
+        "SELECT * FROM novel_events WHERE bookId = :bookId AND chapterIndex <= :upToChapter " +
+            "ORDER BY chapterIndex DESC, id DESC LIMIT :limit",
+    )
+    suspend fun novelEventsUpTo(
+        bookId: Long,
+        upToChapter: Int,
+        limit: Int,
+    ): List<NovelEventEntity>
+
+    @Query("SELECT * FROM novel_events WHERE bookId = :bookId ORDER BY chapterIndex DESC, id DESC")
+    suspend fun allNovelEvents(bookId: Long): List<NovelEventEntity>
+
+    @Query("DELETE FROM novel_events WHERE bookId = :bookId AND chapterIndex = :chapterIndex")
+    suspend fun deleteNovelEventsAtChapter(bookId: Long, chapterIndex: Int)
+
+    @Query("DELETE FROM novel_events WHERE id = :id")
+    suspend fun deleteNovelEvent(id: Long)
+
+    @Upsert
+    suspend fun upsertNovelEvent(event: NovelEventEntity): Long
+
+    @Upsert
+    suspend fun upsertNovelEvents(events: List<NovelEventEntity>)
+
+    @Query(
+        "SELECT * FROM novel_world_notes WHERE bookId = :bookId " +
+            "AND effectiveFromChapter = :chapterIndex",
+    )
+    suspend fun novelWorldNotesAt(bookId: Long, chapterIndex: Int): List<NovelWorldNoteEntity>
+
+    @Query(
+        """
+        SELECT w.* FROM novel_world_notes w
+        INNER JOIN (
+            SELECT noteId, MAX(effectiveFromChapter) AS maxCh
+            FROM novel_world_notes
+            WHERE bookId = :bookId AND effectiveFromChapter <= :upToChapter
+            GROUP BY noteId
+        ) latest ON w.noteId = latest.noteId AND w.effectiveFromChapter = latest.maxCh
+        WHERE w.bookId = :bookId
+        ORDER BY w.effectiveFromChapter DESC, w.name ASC
+        """,
+    )
+    suspend fun novelWorldNotesUpTo(bookId: Long, upToChapter: Int): List<NovelWorldNoteEntity>
+
+    @Upsert
+    suspend fun upsertNovelWorldNote(note: NovelWorldNoteEntity)
+
+    @Upsert
+    suspend fun upsertNovelWorldNotes(notes: List<NovelWorldNoteEntity>)
+
+    @Query(
+        "DELETE FROM novel_world_notes WHERE bookId = :bookId AND noteId = :noteId " +
+            "AND effectiveFromChapter = :effectiveFromChapter",
+    )
+    suspend fun deleteNovelWorldNote(bookId: Long, noteId: String, effectiveFromChapter: Int)
+
+    @Query("SELECT * FROM chapter_audio_scripts WHERE chapterId = :chapterId")
+    suspend fun chapterAudioScript(chapterId: Long): ChapterAudioScriptEntity?
+
+    @Query(
+        """
+        SELECT cas.chapterId FROM chapter_audio_scripts cas
+        INNER JOIN chapters c ON c.chapterId = cas.chapterId
+        WHERE c.bookId = :bookId
+        """,
+    )
+    suspend fun scriptedChapterIdsForBook(bookId: Long): List<Long>
+
+    @Upsert
+    suspend fun upsertChapterAudioScript(script: ChapterAudioScriptEntity)
+
+    @Query("DELETE FROM chapter_audio_scripts WHERE chapterId = :chapterId")
+    suspend fun deleteChapterAudioScript(chapterId: Long)
+
+    @Transaction
+    suspend fun commitChapterDirectorAnalysis(
+        bookId: Long,
+        chapterIndex: Int,
+        script: ChapterAudioScriptEntity,
+        plan: NovelMemoryMergePlan,
+    ) {
+        if (plan.charactersToUpsert.isNotEmpty()) upsertNovelCharacters(plan.charactersToUpsert)
+        if (plan.statesToUpsert.isNotEmpty()) upsertNovelCharacterStates(plan.statesToUpsert)
+        if (plan.relationsToUpsert.isNotEmpty()) upsertNovelRelations(plan.relationsToUpsert)
+        if (plan.replaceChapterEvents) {
+            deleteNovelEventsAtChapter(bookId, chapterIndex)
+            if (plan.eventsForChapter.isNotEmpty()) upsertNovelEvents(plan.eventsForChapter)
+        }
+        if (plan.worldNotesToUpsert.isNotEmpty()) upsertNovelWorldNotes(plan.worldNotesToUpsert)
+        upsertChapterAudioScript(script)
+    }
+
+    @Transaction
+    suspend fun mergeNovelCharacters(
+        bookId: Long,
+        sourceId: String,
+        targetId: String,
+        now: Long,
+    ): Boolean {
+        if (sourceId == targetId) return false
+        val source = novelCharacter(bookId, sourceId) ?: return false
+        val target = novelCharacter(bookId, targetId) ?: return false
+        val mergedAliases = (
+            NovelMemoryCodec.decodeStringList(target.aliasesJson) +
+                NovelMemoryCodec.decodeStringList(source.aliasesJson) +
+                listOf(source.canonicalName)
+            )
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.equals(target.canonicalName, ignoreCase = true) }
+            .distinct()
+
+        upsertNovelCharacter(
+            target.copy(
+                aliasesJson = NovelMemoryCodec.encodeStringList(mergedAliases),
+                gender = if (target.gender == "UNKNOWN") source.gender else target.gender,
+                traits = target.traits.ifBlank { source.traits },
+                voiceProfile = if (target.voiceProfile == "narrator") source.voiceProfile else target.voiceProfile,
+                firstSeenChapter = minOf(target.firstSeenChapter, source.firstSeenChapter),
+                lastSeenChapter = maxOf(target.lastSeenChapter, source.lastSeenChapter),
+                lockedByUser = true,
+                updatedAt = now,
+            ),
+        )
+        upsertNovelCharacter(
+            source.copy(
+                mergedIntoId = targetId,
+                lockedByUser = true,
+                updatedAt = now,
+            ),
+        )
+
+        // Move states onto target where target has no locked state at that chapter.
+        val targetStates = novelCharacterStatesForCharacter(bookId, targetId)
+            .associateBy { it.effectiveFromChapter }
+        val movedStates = novelCharacterStatesForCharacter(bookId, sourceId)
+            .mapNotNull { st ->
+                val existing = targetStates[st.effectiveFromChapter]
+                if (existing != null) null else st.copy(characterId = targetId, updatedAt = now)
+            }
+        if (movedStates.isNotEmpty()) upsertNovelCharacterStates(movedStates)
+        deleteNovelCharacterStates(bookId, sourceId)
+
+        // Move relations onto target, skipping self-relations.
+        val sourceRelations = novelRelationsInvolving(bookId, sourceId)
+        val rewrittenRelations = sourceRelations.mapNotNull { rel ->
+            val newFrom = if (rel.fromId == sourceId) targetId else rel.fromId
+            val newTo = if (rel.toId == sourceId) targetId else rel.toId
+            if (newFrom == newTo) null else rel.copy(fromId = newFrom, toId = newTo, updatedAt = now)
+        }
+        deleteNovelRelationsInvolving(bookId, sourceId)
+        if (rewrittenRelations.isNotEmpty()) upsertNovelRelations(rewrittenRelations)
+
+        // Rewrite involvedIds in events.
+        val events = allNovelEvents(bookId)
+        val updatedEvents = events.mapNotNull { ev ->
+            val ids = NovelMemoryCodec.decodeStringList(ev.involvedIdsJson)
+            if (sourceId !in ids) return@mapNotNull null
+            val rewritten = ids.map { if (it == sourceId) targetId else it }.distinct()
+            ev.copy(involvedIdsJson = NovelMemoryCodec.encodeStringList(rewritten), updatedAt = now)
+        }
+        if (updatedEvents.isNotEmpty()) upsertNovelEvents(updatedEvents)
+        return true
+    }
+
+    // Backup queries for v16 tables.
+    @Query(
+        "SELECT * FROM novel_characters ORDER BY bookId, characterId LIMIT :limit OFFSET :offset",
+    )
+    suspend fun backupNovelCharacters(offset: Int, limit: Int): List<NovelCharacterEntity>
+
+    @Query(
+        "SELECT * FROM novel_character_states ORDER BY bookId, characterId, effectiveFromChapter " +
+            "LIMIT :limit OFFSET :offset",
+    )
+    suspend fun backupNovelCharacterStates(offset: Int, limit: Int): List<NovelCharacterStateEntity>
+
+    @Query(
+        "SELECT * FROM novel_relations ORDER BY bookId, fromId, toId, effectiveFromChapter " +
+            "LIMIT :limit OFFSET :offset",
+    )
+    suspend fun backupNovelRelations(offset: Int, limit: Int): List<NovelRelationEntity>
+
+    @Query(
+        "SELECT * FROM novel_events WHERE id > :afterId ORDER BY id LIMIT :limit",
+    )
+    suspend fun backupNovelEvents(afterId: Long, limit: Int): List<NovelEventEntity>
+
+    @Query(
+        "SELECT * FROM novel_world_notes ORDER BY bookId, noteId, effectiveFromChapter " +
+            "LIMIT :limit OFFSET :offset",
+    )
+    suspend fun backupNovelWorldNotes(offset: Int, limit: Int): List<NovelWorldNoteEntity>
+
+    @Query(
+        "SELECT * FROM chapter_audio_scripts ORDER BY chapterId LIMIT :limit OFFSET :offset",
+    )
+    suspend fun backupChapterAudioScripts(offset: Int, limit: Int): List<ChapterAudioScriptEntity>
 }
 
 data class DirectBookWrite(val bookId: Long, val created: Boolean)
