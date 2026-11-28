@@ -135,6 +135,10 @@ fun ReaderScreen(
     onOpenAuthUrl: (url: String) -> Unit = { url -> onOpenWebView(url, "") },
     graph: ReaderUiGraph,
     translationPanel: @Composable (bookUrl: String, onDismiss: () -> Unit) -> Unit,
+    loadSavedSummary: ((chapterUrl: String) -> String?)? = null,
+    saveChapterSummary: ((chapterUrl: String, summary: String) -> Unit)? = null,
+    summarizeChapter: (suspend (String) -> Result<String>)? = null,
+    playSummary: ((String) -> Unit)? = null,
 ) {
     val store: ReaderSessionStore = graph.session
     val state by store.state.collectAsState()
@@ -445,18 +449,48 @@ fun ReaderScreen(
         onBack()
     }
 
+    val activeDocument = state.documents[state.activeChapterIndex]
+    var activeTab by remember(bookUrl, state.activeChapterIndex) {
+        mutableStateOf(dev.mirutime.feature.reader.ui.ReaderChapterTab.Content)
+    }
+
     // Sheets are modal and consume back first; the reader menu is an overlay,
     // so with no sheet open back always leaves the reader.
     BackHandler {
         if (readerBackClosesOverlay(panel != null)) {
             panel = null
+        } else if (activeTab == dev.mirutime.feature.reader.ui.ReaderChapterTab.Summary) {
+            activeTab = dev.mirutime.feature.reader.ui.ReaderChapterTab.Content
         } else {
             store.flush()
             exitReader()
         }
     }
 
-    val activeDocument = state.documents[state.activeChapterIndex]
+    val chapterSummaries = remember(bookUrl) {
+        androidx.compose.runtime.mutableStateMapOf<String, String>()
+    }
+    var summaryStates by remember(bookUrl) {
+        mutableStateOf<Map<String, dev.mirutime.feature.reader.ui.ChapterSummaryUiState>>(emptyMap())
+    }
+    var summaryTrigger by remember(bookUrl) { mutableStateOf<Triple<String, Int, Boolean>?>(null) }
+    var summaryRequestNonce by remember(bookUrl) { mutableIntStateOf(0) }
+    var autoContinueSummary by rememberSaveable(bookUrl) { mutableStateOf(false) }
+    var pendingSummaryTabChapter by remember(bookUrl) { mutableStateOf<Int?>(null) }
+    var pendingAutoPlaySummaryChapter by remember(bookUrl) { mutableStateOf<Int?>(null) }
+    val activeChapterUrlForSummary = activeDocument?.chapterUrl.orEmpty()
+    val savedSummaryForActive = remember(activeChapterUrlForSummary, chapterSummaries[activeChapterUrlForSummary]) {
+        chapterSummaries[activeChapterUrlForSummary]
+            ?: activeChapterUrlForSummary.takeIf { it.isNotBlank() }?.let { url ->
+                loadSavedSummary?.invoke(url)?.also { chapterSummaries[url] = it }
+            }
+    }
+    val activeSummaryState = when {
+        savedSummaryForActive != null -> dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Ready(savedSummaryForActive)
+        activeChapterUrlForSummary.isNotBlank() ->
+            summaryStates[activeChapterUrlForSummary] ?: dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Idle
+        else -> dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Idle
+    }
     val activeIsTranslationOnly = activeDocument?.translationOnly == true
     val isManga = state.book?.isManga == true
     val mangaPages = remember(activeDocument, isManga) {
@@ -587,6 +621,145 @@ fun ReaderScreen(
             translations = visibleTranslations[document.chapterUrl]?.translations,
         )
 
+    val activeTranslationStatusForSummary = visibleTranslations[activeChapterUrlForSummary]?.status
+    val translationFailedMessage = stringResource(R.string.rd_summary_translation_failed)
+    val summaryEmptyMessage = stringResource(R.string.rd_summary_empty)
+    LaunchedEffect(
+        summaryTrigger,
+        activeDocument?.chapterUrl,
+        activeDocument?.revision,
+        activeTranslationStatusForSummary,
+        mode != null,
+    ) {
+        val trigger = summaryTrigger ?: return@LaunchedEffect
+        val (targetUrl, _, allowOriginalFallback) = trigger
+        val doc = activeDocument ?: return@LaunchedEffect
+        if (doc.chapterUrl != targetUrl || summarizeChapter == null) return@LaunchedEffect
+        val source = dev.mirutime.feature.reader.ui.resolveSummarySource(
+            document = doc,
+            translationEnabled = mode != null,
+            translationEntry = visibleTranslations[doc.chapterUrl],
+            allowOriginalFallback = allowOriginalFallback,
+        )
+        when (source) {
+            dev.mirutime.feature.reader.ui.SummarySourceResult.WaitingForTranslation -> {
+                summaryStates = summaryStates + (
+                    targetUrl to dev.mirutime.feature.reader.ui.ChapterSummaryUiState.WaitingForTranslation
+                )
+            }
+            dev.mirutime.feature.reader.ui.SummarySourceResult.TranslationFailed -> {
+                summaryTrigger = null
+                summaryStates = summaryStates + (
+                    targetUrl to dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Failed(
+                        message = translationFailedMessage,
+                        translationFailed = true,
+                    )
+                )
+            }
+            dev.mirutime.feature.reader.ui.SummarySourceResult.Empty -> {
+                summaryTrigger = null
+                summaryStates = summaryStates + (
+                    targetUrl to dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Failed(summaryEmptyMessage)
+                )
+            }
+            is dev.mirutime.feature.reader.ui.SummarySourceResult.Ready -> {
+                summaryStates = summaryStates + (
+                    targetUrl to dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Summarizing
+                )
+                try {
+                    val response = summarizeChapter(source.text)
+                    val summary = response.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                    summaryTrigger = null
+                    if (summary != null) {
+                        chapterSummaries[targetUrl] = summary
+                        saveChapterSummary?.invoke(targetUrl, summary)
+                        summaryStates = summaryStates + (
+                            targetUrl to dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Ready(summary)
+                        )
+                    } else {
+                        summaryStates = summaryStates + (
+                            targetUrl to dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Failed(
+                                dev.mirutime.feature.reader.ui.safeSummaryFailure(response.exceptionOrNull()),
+                            )
+                        )
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    summaryTrigger = null
+                    summaryStates = summaryStates + (
+                        targetUrl to dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Failed(
+                            dev.mirutime.feature.reader.ui.safeSummaryFailure(error),
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    fun triggerChapterSummary(forceRegenerate: Boolean = false, allowOriginalFallback: Boolean = false) {
+        val doc = activeDocument ?: return
+        if (summarizeChapter == null) return
+        if (forceRegenerate) {
+            chapterSummaries.remove(doc.chapterUrl)
+            summaryStates = summaryStates - doc.chapterUrl
+        }
+        chromeVisible = false
+        activeTab = dev.mirutime.feature.reader.ui.ReaderChapterTab.Summary
+        val alreadySaved = !forceRegenerate && (
+            chapterSummaries[doc.chapterUrl] != null ||
+                loadSavedSummary?.invoke(doc.chapterUrl)?.also { chapterSummaries[doc.chapterUrl] = it } != null
+        )
+        if (!alreadySaved) {
+            summaryRequestNonce += 1
+            summaryTrigger = Triple(doc.chapterUrl, summaryRequestNonce, allowOriginalFallback)
+        }
+    }
+
+    val summaryEndChapterPosition = state.chapters.indexOfFirst { it.index == state.activeChapterIndex }
+    val hasNextChapterForSummary = summaryEndChapterPosition >= 0 && summaryEndChapterPosition < state.chapters.size - 1
+    fun advanceToNextChapterSummary(autoPlay: Boolean) {
+        val next = state.chapters.getOrNull(summaryEndChapterPosition + 1) ?: return
+        pendingSummaryTabChapter = next.index
+        if (autoPlay) pendingAutoPlaySummaryChapter = next.index
+        scope.launch { store.goToChapter(next.index) }
+    }
+
+    LaunchedEffect(
+        pendingSummaryTabChapter,
+        state.activeChapterIndex,
+        activeDocument?.chapterIndex,
+        activeDocument?.chapterUrl,
+    ) {
+        val targetChapter = pendingSummaryTabChapter ?: return@LaunchedEffect
+        val doc = activeDocument ?: return@LaunchedEffect
+        if (state.activeChapterIndex == targetChapter && doc.chapterIndex == targetChapter) {
+            pendingSummaryTabChapter = null
+            triggerChapterSummary(forceRegenerate = false)
+        }
+    }
+
+    LaunchedEffect(pendingAutoPlaySummaryChapter, state.activeChapterIndex, activeSummaryState) {
+        val targetChapter = pendingAutoPlaySummaryChapter ?: return@LaunchedEffect
+        if (state.activeChapterIndex == targetChapter &&
+            activeSummaryState is dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Ready
+        ) {
+            pendingAutoPlaySummaryChapter = null
+            playSummary?.invoke(activeSummaryState.text)
+        }
+    }
+
+    LaunchedEffect(ttsState.isSummary, ttsState.atEnd, ttsState.status, autoContinueSummary, hasNextChapterForSummary) {
+        if (ttsState.isSummary &&
+            ttsState.atEnd &&
+            ttsState.status == TtsStatus.Idle &&
+            autoContinueSummary &&
+            hasNextChapterForSummary
+        ) {
+            advanceToNextChapterSummary(autoPlay = true)
+        }
+    }
+
     LaunchedEffect(
         state.activeChapterIndex,
         state.documents[state.activeChapterIndex]?.chapterUrl,
@@ -713,20 +886,33 @@ fun ReaderScreen(
             ?.take(240)
             ?.takeIf { it.isNotBlank() }
     } ?: ttsPreviewText
-    val ttsPreview = ttsPreviewInfo?.text
+    val summaryChunkText = if (ttsState.isSummary) graph.tts.currentChunkText() else null
+    val ttsPreview = if (ttsState.isSummary) summaryChunkText else ttsPreviewInfo?.text
     // The floating player can show the whole spoken block plus the other
     // language, matching NoveLA's spoken/both/translation paragraph modes.
     val ttsBlock = ttsState.blockId?.let { activeDocument?.blockAt(it) }
     val ttsBlockTranslation = ttsState.blockId?.let { blockId ->
         visibleTranslations[blockId.chapterUrl]?.translations?.get(blockId.index)
     }
-    val ttsParagraph = if (ttsState.translated) {
-        ttsPreviewTranslation ?: ttsBlock?.translation
-    } else {
-        ttsBlock?.original
+    val ttsParagraph = when {
+        ttsState.isSummary -> summaryChunkText
+        ttsState.translated -> ttsPreviewTranslation ?: ttsBlock?.translation
+        else -> ttsBlock?.original
     }
-    val ttsCounterpart = if (ttsState.translated) ttsBlock?.original else ttsBlockTranslation
-    val ttsSentenceNumber = if (ttsState.blockId != null) ttsState.currentChunk + 1 else 0
+    val ttsCounterpart = if (ttsState.isSummary) {
+        null
+    } else if (ttsState.translated) {
+        ttsBlock?.original
+    } else {
+        ttsBlockTranslation
+    }
+    val ttsSentenceNumber = if (ttsState.isSummary) {
+        ttsState.currentChunk + 1
+    } else if (ttsState.blockId != null) {
+        ttsState.currentChunk + 1
+    } else {
+        0
+    }
     val ttsChunkCount = ttsState.chunkCount
     // The system overlay has no document: publish the rich player's text here so
     // it can render the same plate the in-app player shows.
@@ -1000,14 +1186,33 @@ fun ReaderScreen(
         } else if (handoffInProgress) {
             graph.tts.pause()
         } else if (document != null) {
-            val status = graph.tts.state.value.status
-            if (status == TtsStatus.Paused && deferManualTts(document, resume = true)) {
-                Unit
-            } else if (status == TtsStatus.Idle || status == TtsStatus.Failed) {
-                startTtsAtAnchor()
+            if (activeTab == dev.mirutime.feature.reader.ui.ReaderChapterTab.Summary &&
+                !ttsState.isSummary &&
+                activeSummaryState is dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Ready &&
+                playSummary != null
+            ) {
+                ensureTtsNotificationPermission()
+                playSummary(activeSummaryState.text)
+            } else if (ttsState.isSummary) {
+                if (ttsState.status == TtsStatus.Playing || ttsState.status == TtsStatus.Loading) {
+                    graph.tts.pause()
+                } else if (ttsState.status == TtsStatus.Paused) {
+                    ensureTtsNotificationPermission()
+                    graph.tts.resume()
+                } else if (activeSummaryState is dev.mirutime.feature.reader.ui.ChapterSummaryUiState.Ready) {
+                    ensureTtsNotificationPermission()
+                    playSummary?.invoke(activeSummaryState.text)
+                }
             } else {
-                val source = ttsSource(document)
-                graph.tts.toggle(document, source.translations, source.language)
+                val status = graph.tts.state.value.status
+                if (status == TtsStatus.Paused && deferManualTts(document, resume = true)) {
+                    Unit
+                } else if (status == TtsStatus.Idle || status == TtsStatus.Failed) {
+                    startTtsAtAnchor()
+                } else {
+                    val source = ttsSource(document)
+                    graph.tts.toggle(document, source.translations, source.language)
+                }
             }
         }
     }
@@ -1069,6 +1274,7 @@ fun ReaderScreen(
                     onPrevParagraph = { ttsAdjacentParagraph(-1) },
                     onNextParagraph = { ttsAdjacentParagraph(1) },
                     modifier = Modifier.fillMaxWidth(),
+                    isSummary = ttsState.isSummary,
                 )
             }
         } else {
@@ -1152,10 +1358,11 @@ fun ReaderScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(state.mode, style.doubleTapMenu, isManga, chromeVisible) {
+                .pointerInput(state.mode, style.doubleTapMenu, isManga, chromeVisible, activeTab) {
                     // With chrome shown, the full-screen content gesture layer
                     // must not steal taps from the floating bottom buttons.
-                    if (isManga || state.mode == ReaderMode.Paged || chromeVisible) return@pointerInput
+                    if ((isManga || state.mode == ReaderMode.Paged) && activeTab == dev.mirutime.feature.reader.ui.ReaderChapterTab.Content) return@pointerInput
+                    if (chromeVisible) return@pointerInput
                     // SelectionContainer sits inside this Box, so taps are read
                     // at the Initial pass: handled short taps consume their up
                     // before selection sees them, while long presses and drags
@@ -1172,6 +1379,38 @@ fun ReaderScreen(
                     }
                 },
         ) {
+            if (!isManga && activeTab == dev.mirutime.feature.reader.ui.ReaderChapterTab.Summary && activeDocument != null) {
+                dev.mirutime.feature.reader.ui.ChapterSummaryTab(
+                    chapterTitle = chapterTitle,
+                    summaryState = activeSummaryState,
+                    pageBackground = pageBackground,
+                    textColor = textColor,
+                    fontSizeSp = displayStyle.fontSizeSp.toFloat(),
+                    lineHeightMultiplier = displayStyle.lineHeight,
+                    ttsStatus = ttsState.status,
+                    isSummaryPlaying = ttsState.isSummary,
+                    canNextChapter = hasNextChapterForSummary,
+                    autoContinueSummary = autoContinueSummary,
+                    onAutoContinueSummaryChange = { autoContinueSummary = it },
+                    onNextChapterSummary = { advanceToNextChapterSummary(autoPlay = true) },
+                    onSelectContentTab = { activeTab = dev.mirutime.feature.reader.ui.ReaderChapterTab.Content },
+                    onPlayOrToggleSummary = if (playSummary != null) {
+                        { text ->
+                            if (ttsState.isSummary && (ttsState.status == TtsStatus.Playing || ttsState.status == TtsStatus.Loading)) {
+                                graph.tts.pause()
+                            } else if (ttsState.isSummary && ttsState.status == TtsStatus.Paused) {
+                                ensureTtsNotificationPermission()
+                                graph.tts.resume()
+                            } else {
+                                ensureTtsNotificationPermission()
+                                playSummary(text)
+                            }
+                        }
+                    } else null,
+                    onRetry = { triggerChapterSummary(forceRegenerate = true) },
+                    onSummarizeOriginal = { triggerChapterSummary(forceRegenerate = true, allowOriginalFallback = true) },
+                )
+            } else {
             ReaderContent(
                 state = state,
                 activeDocument = activeDocument,
@@ -1258,6 +1497,7 @@ fun ReaderScreen(
                     }
                 },
             )
+            }
         }
 
         if (chromeVisible && state.restorePhase == RestorePhase.Ready) {
@@ -1279,6 +1519,11 @@ fun ReaderScreen(
                 ttsStatus = ttsState.status,
                 sleepTimer = graph.tts.sleepTimer,
                 ttsEnabled = !isManga,
+                onSummary = if (!isManga && activeDocument != null && summarizeChapter != null) {
+                    { triggerChapterSummary(forceRegenerate = false) }
+                } else null,
+                summaryActive = savedSummaryForActive != null ||
+                    activeTab == dev.mirutime.feature.reader.ui.ReaderChapterTab.Summary,
                 manga = isManga,
                 mangaPage = mangaPage,
                 mangaPageCount = mangaPages.size,
@@ -1430,11 +1675,16 @@ fun ReaderScreen(
         ) {
             TtsFloatingPlayer(
                 status = ttsState.status,
-                chapterTitle = chapterTitle,
+                chapterTitle = if (ttsState.isSummary) {
+                    "$chapterTitle · ${stringResource(R.string.rd_summary_tab_summary)}"
+                } else {
+                    chapterTitle
+                },
                 sentencePreview = ttsPreview,
                 paragraphText = ttsParagraph,
                 counterpartText = ttsCounterpart,
                 spokenIsTranslation = ttsState.translated,
+                isSummary = ttsState.isSummary,
                 ttsHighlight = ttsHighlight,
                 sentenceHighlightStart = ttsPreviewInfo?.start ?: 0,
                 sentenceHighlightEnd = ttsPreviewInfo?.end ?: 0,

@@ -17,6 +17,46 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TtsControllerTest {
+    @Test
+    fun `summary playback preserves chapter session and never hands off`() = runTest {
+        val engine = FakeEngine()
+        val sessions = InMemoryTtsSessionStore()
+        val controller = TtsController(engine, this, sessions,
+            InMemoryTtsSettingsStore(TtsSettings(autoNextChapter = true)))
+        controller.play(document)
+        controller.playSummary("A short summary.")
+        val saved = sessions.load()
+        assertNotNull(saved)
+        assertFalse(saved!!.wasPlaying)
+        assertNull(controller.state.value.blockId)
+        controller.pause()
+        controller.resume()
+        controller.skipNextChapter()
+        controller.skipPreviousChapter()
+        assertFalse(controller.isHandoffPending)
+        engine.listener?.onDone(engine.spoken.last())
+        assertEquals(TtsStatus.Idle, controller.state.value.status)
+        assertFalse(controller.chapterEndedNaturally)
+        assertEquals(saved, sessions.load())
+        controller.stop()
+        controller.stop()
+        assertEquals(saved, sessions.load())
+        assertTrue(controller.restore(document, session = saved))
+    }
+
+    @Test
+    fun `summary defaults to translated voice and allows original voice`() = runTest {
+        val engine = FakeEngine()
+        val controller = TtsController(engine, this, settingsStore = InMemoryTtsSettingsStore(
+            TtsSettings(voiceId = "voice-a", translatedVoiceId = "voice-b"),
+        ))
+        controller.playSummary("Tóm tắt chương.")
+        assertEquals("voice-b", engine.voice)
+        assertEquals(TtsLanguage.Translation, controller.sessionLanguage)
+        controller.playSummary("Original summary.", TtsLanguage.Original)
+        assertEquals("voice-a", engine.voice)
+    }
+
     private val chapterUrl = "local://book#chapter=1"
     private val document = ReaderDocument(
         bookUrl = "local://book",

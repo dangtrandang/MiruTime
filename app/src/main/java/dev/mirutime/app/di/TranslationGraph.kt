@@ -61,6 +61,33 @@ class TranslationGraph(context: Context, gate: CfGate, engine: HttpClientEngine)
         ))
     }
 
+    private val summaryPrefs by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        appContext.getSharedPreferences("miru_chapter_summaries", Context.MODE_PRIVATE)
+    }
+
+    fun getSavedSummary(chapterUrl: String, targetLanguage: String): String? {
+        if (chapterUrl.isBlank()) return null
+        val key = summaryCacheKey(chapterUrl, targetLanguage)
+        return summaryPrefs.getString(key, null)?.takeIf { it.isNotBlank() }
+    }
+
+    fun saveSummary(chapterUrl: String, targetLanguage: String, summary: String) {
+        if (chapterUrl.isBlank() || summary.isBlank()) return
+        val key = summaryCacheKey(chapterUrl, targetLanguage)
+        summaryPrefs.edit().putString(key, summary).apply()
+    }
+
+    private fun summaryCacheKey(chapterUrl: String, targetLanguage: String): String =
+        "${targetLanguage.trim().ifBlank { "default" }}|$chapterUrl"
+
+    /** Resolve fresh provider settings for each explicitly requested summary. */
+    suspend fun summarizeChapter(text: String, targetLanguage: String): Result<String> {
+        val config = resolveProviderConfigs(settingsSnapshot())
+            .first { it.provider == dev.mirutime.translator.ProviderId.GEMINI }
+        return dev.mirutime.translator.GeminiChapterSummarizer(http, config)
+            .summarize(text, targetLanguage)
+    }
+
     private fun endpointError(url: String) = translationUrlError(
         url = url,
         openAiBaseUrl = AppSettings.openAiBaseUrl,

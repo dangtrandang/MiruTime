@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.FormatSize
+import androidx.compose.material.icons.outlined.Summarize
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material.icons.outlined.Public
 import androidx.compose.material.icons.outlined.RecordVoiceOver
@@ -107,6 +108,8 @@ internal fun ReaderChrome(
     onAutoScrollSpeedChange: (Int) -> Unit = {},
     onAutoScrollSpeedDragChange: (Boolean) -> Unit = {},
     onTts: () -> Unit,
+    onSummary: (() -> Unit)? = null,
+    summaryActive: Boolean = false,
     onTranslation: () -> Unit,
     onStyle: () -> Unit,
     onMore: () -> Unit,
@@ -294,6 +297,14 @@ internal fun ReaderChrome(
                             label = ttsLabel,
                             active = ttsSession,
                             onClick = onTts,
+                        )
+                    }
+                    if (onSummary != null) {
+                        MiruDockAction(
+                            icon = Icons.Outlined.Summarize,
+                            label = stringResource(R.string.rd_summary),
+                            active = summaryActive,
+                            onClick = onSummary,
                         )
                     }
                     if (!manga) {

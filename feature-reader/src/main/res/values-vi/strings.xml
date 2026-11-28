@@ -161,4 +161,20 @@
     <string name="st_pt_pair_fmt">%1$s → %2$s</string>
     <string name="st_save">Lưu</string>
     <string name="tts_notifications_off">Thông báo đang tắt: đọc thành tiếng vẫn tiếp tục trong ứng dụng, nhưng các nút điều khiển bị ẩn.</string>
+    <string name="rd_summary">Tóm tắt</string>
+    <string name="rd_summary_tab_content">Nội dung</string>
+    <string name="rd_summary_tab_summary">Tóm tắt</string>
+    <string name="rd_summary_waiting_translation">Đang chờ dịch xong chương để tóm tắt…</string>
+    <string name="rd_summary_translation_failed">Dịch chương thất bại nên chưa có bản dịch để tóm tắt.</string>
+    <string name="rd_summary_use_original">Tóm tắt bản gốc</string>
+    <string name="rd_summary_retry">Thử lại</string>
+    <string name="rd_summary_regenerate">Tóm tắt lại</string>
+    <string name="rd_summary_loading">Đang tóm tắt bằng Gemini…</string>
+    <string name="rd_summary_failed">Không thể tạo tóm tắt. Kiểm tra lại cấu hình Gemini và kết nối rồi thử lại.</string>
+    <string name="rd_summary_empty">Chương này không có nội dung để tóm tắt.</string>
+    <string name="rd_summary_play">Nghe</string>
+    <string name="rd_summary_pause">Tạm dừng</string>
+    <string name="rd_summary_resume">Tiếp tục</string>
+    <string name="rd_summary_next_chapter">Nghe tóm tắt chương sau</string>
+    <string name="rd_summary_auto_next">Tự tóm tắt &amp; nghe chương sau</string>
 </resources>

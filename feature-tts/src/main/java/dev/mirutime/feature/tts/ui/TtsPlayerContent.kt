@@ -100,6 +100,7 @@ data class TtsPlayerUi(
     val paragraphText: String? = null,
     val counterpartText: String? = null,
     val spokenIsTranslation: Boolean = false,
+    val isSummary: Boolean = false,
     val ttsHighlight: TtsHighlight? = null,
     val sentenceHighlightStart: Int = 0,
     val sentenceHighlightEnd: Int = 0,
@@ -285,6 +286,20 @@ fun TtsPlayerContent(
                     }
                 }
             } else {
+                if (ui.isSummary) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        modifier = Modifier.padding(bottom = MiruSpace.Xs),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.rd_tts_summary_badge),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 FloatingControlRow(
                     chapterLabel = chapterLabel,
                     chapterDescription = chapterDescription,
@@ -324,16 +339,18 @@ fun TtsPlayerContent(
                             enabled = session,
                             onClick = onStop,
                         )
-                        FloatingIconAction(
-                            icon = Icons.Filled.TouchApp,
-                            contentDescription = stringResource(R.string.rd_tts_start_here),
-                            onClick = onStartHere,
-                        )
-                        FloatingIconAction(
-                            icon = Icons.Filled.Search,
-                            contentDescription = stringResource(R.string.rd_tts_focus),
-                            onClick = onFocus,
-                        )
+                        if (!ui.isSummary) {
+                            FloatingIconAction(
+                                icon = Icons.Filled.TouchApp,
+                                contentDescription = stringResource(R.string.rd_tts_start_here),
+                                onClick = onStartHere,
+                            )
+                            FloatingIconAction(
+                                icon = Icons.Filled.Search,
+                                contentDescription = stringResource(R.string.rd_tts_focus),
+                                onClick = onFocus,
+                            )
+                        }
                         FloatingIconAction(
                             icon = Icons.AutoMirrored.Rounded.TextSnippet,
                             contentDescription = stringResource(

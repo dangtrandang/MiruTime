@@ -161,4 +161,20 @@
     <string name="st_pt_pair_fmt">%1$s → %2$s</string>
     <string name="st_save">Save</string>
     <string name="tts_notifications_off">Notifications are off: reading aloud continues in the app, but the playback controls are hidden.</string>
+    <string name="rd_summary">Summary</string>
+    <string name="rd_summary_tab_content">Chapter</string>
+    <string name="rd_summary_tab_summary">Summary</string>
+    <string name="rd_summary_waiting_translation">Waiting for chapter translation to finish…</string>
+    <string name="rd_summary_translation_failed">Chapter translation failed, so no translated text is available yet.</string>
+    <string name="rd_summary_use_original">Summarize original</string>
+    <string name="rd_summary_retry">Try again</string>
+    <string name="rd_summary_regenerate">Regenerate summary</string>
+    <string name="rd_summary_loading">Generating summary…</string>
+    <string name="rd_summary_failed">Could not generate a summary. Check your Gemini settings and connection, then try again.</string>
+    <string name="rd_summary_empty">This chapter has no text to summarize.</string>
+    <string name="rd_summary_play">Listen</string>
+    <string name="rd_summary_pause">Pause</string>
+    <string name="rd_summary_resume">Resume</string>
+    <string name="rd_summary_next_chapter">Listen to next chapter</string>
+    <string name="rd_summary_auto_next">Auto-summarize &amp; listen next</string>
 </resources>

@@ -155,4 +155,5 @@
     <string name="tts_notification_brand">MIRUTIME · TTS</string>
     <string name="rd_tts_voice_translation_slot">Translation voice</string>
     <string name="rd_tts_voice_original_slot">Original voice</string>
+    <string name="rd_tts_summary_badge">Summary</string>
 </resources>

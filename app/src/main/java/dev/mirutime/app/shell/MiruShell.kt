@@ -1072,6 +1072,28 @@ fun MiruShell(
                         )
                     },
                     graph = readerGraph,
+                    loadSavedSummary = { chapterUrl ->
+                        val target = dev.mirutime.app.features.translation.data.activeTranslationMode(bookUrl)
+                            ?.target?.takeIf { it.isNotBlank() }
+                            ?: dev.mirutime.app.features.settings.data.AppSettings.globalTarget
+                        (context.applicationContext as dev.mirutime.app.MiruApp).translationGraph
+                            .getSavedSummary(chapterUrl, target)
+                    },
+                    saveChapterSummary = { chapterUrl, summary ->
+                        val target = dev.mirutime.app.features.translation.data.activeTranslationMode(bookUrl)
+                            ?.target?.takeIf { it.isNotBlank() }
+                            ?: dev.mirutime.app.features.settings.data.AppSettings.globalTarget
+                        (context.applicationContext as dev.mirutime.app.MiruApp).translationGraph
+                            .saveSummary(chapterUrl, target, summary)
+                    },
+                    summarizeChapter = { text ->
+                        val target = dev.mirutime.app.features.translation.data.activeTranslationMode(bookUrl)
+                            ?.target?.takeIf { it.isNotBlank() }
+                            ?: dev.mirutime.app.features.settings.data.AppSettings.globalTarget
+                        (context.applicationContext as dev.mirutime.app.MiruApp).translationGraph
+                            .summarizeChapter(text, target)
+                    },
+                    playSummary = { text -> readerGraph.tts.playSummary(text) },
                     translationPanel = { url, dismiss ->
                         AppReaderTranslationPanel(url, dismiss)
                     },

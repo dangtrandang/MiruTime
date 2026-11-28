@@ -2,6 +2,8 @@ package dev.mirutime.feature.tts
 
 import android.os.SystemClock
 import dev.mirutime.app.features.reader.document.BlockId
+import dev.mirutime.app.features.reader.document.BlockKind
+import dev.mirutime.app.features.reader.document.ReaderBlock
 import dev.mirutime.app.features.reader.document.ReaderDocument
 import dev.mirutime.core.log.MiruLog
 import kotlinx.coroutines.CoroutineScope
@@ -45,6 +47,7 @@ data class TtsState(
     val rangeStart: Int = 0,
     val rangeEnd: Int = 0,
     val translated: Boolean = false,
+    val isSummary: Boolean = false,
     val atEnd: Boolean = false,
     /** NoveLA-style estimate; zero until the chunk text is loaded. */
     val estimatedTotalSeconds: Int = 0,
@@ -103,6 +106,8 @@ class TtsController(
      * service intent; the overlay renders the same plate as the in-app player.
      */
     val playerText: StateFlow<TtsPlayerText> = _playerText.asStateFlow()
+
+    fun currentChunkText(): String? = chunks.getOrNull(current)?.text
 
     fun updatePlayerText(value: TtsPlayerText) {
         _playerText.value = value
@@ -186,6 +191,7 @@ class TtsController(
     private var ready = false
     private var pending: (() -> Unit)? = null
     private var chunks: List<TtsChunk> = emptyList()
+    private var summaryPlayback = false
     private var sessionDocument: ReaderDocument? = null
     private var sessionSpoken: Map<Int, String> = emptyMap()
     // Language of the current session. Translation is a page-level decision:
@@ -248,6 +254,48 @@ class TtsController(
             else -> if (sessionTranslated) TtsLanguage.Translation else TtsLanguage.Original
         }
 
+    /** Plays temporary summary text without saving a chapter cursor or navigating chapters.
+     * Replaces current speech; the previous saved chapter can be restored explicitly.
+     * Uses the configured translation voice by default; if unset, the normal
+     * translation-voice fallback applies and the locale is not guaranteed.
+     */
+    fun playSummary(text: String, language: TtsLanguage = TtsLanguage.Translation) {
+        if (text.isBlank()) return
+        val id = BlockId("tts://summary", 0)
+        val document = ReaderDocument("", id.chapterUrl, 0, "", listOf(
+            ReaderBlock(id, BlockKind.Paragraph, text),
+        ))
+        val next = TtsChunker.chunks(document)
+        if (next.isEmpty()) return
+        // Preserve the replaced chapter as paused before switching modes.
+        persist(wasPlaying = false, immediate = true)
+        voicePreviewer.stop()
+        handoffPending = false
+        handoffTimeout?.cancel()
+        handoffTimeout = null
+        clearSleepTimer()
+        stopInternal(keepStatus = true)
+        pending = null
+        summaryPlayback = true
+        chapterEndedNaturally = false
+        sessionTranslated = language == TtsLanguage.Translation
+        applySavedSettings(sessionTranslated)
+        chunks = next
+        sessionDocument = document
+        sessionSpoken = emptyMap()
+        rebuildChunkCharStats()
+        bookUrl = ""
+        chapterIndex = 0
+        current = 0
+        active = true
+        if (!ready) {
+            setState(chunkState(current, TtsStatus.Loading))
+            pending = { speakFrom(current) }
+        } else {
+            speakFrom(current)
+        }
+    }
+
     fun play(
         document: ReaderDocument,
         translations: Map<Int, String> = emptyMap(),
@@ -284,6 +332,7 @@ class TtsController(
         sessionTranslated = language == TtsLanguage.Translation
         applySavedSettings(sessionTranslated)
         stopInternal(keepStatus = true)
+        summaryPlayback = false
         chunks = next
         sessionDocument = document
         sessionSpoken = spokenSnapshot(spoken)
@@ -364,6 +413,7 @@ class TtsController(
         if (appliedVoiceSlot != sessionTranslated) applySavedSettings(sessionTranslated)
         stopInternal(keepStatus = true)
         pending = null
+        summaryPlayback = false
         chunks = next
         sessionDocument = document
         sessionSpoken = spokenSnapshot(spoken)
@@ -402,6 +452,7 @@ class TtsController(
         val cursor = resolveTtsCursor(next, session) ?: return false
         stopInternal(keepStatus = true)
         pending = null
+        summaryPlayback = false
         chunks = next
         sessionDocument = document
         sessionSpoken = spokenSnapshot(spoken)
@@ -540,7 +591,7 @@ class TtsController(
     }
 
     private fun requestChapter(direction: TtsChapterDirection) {
-        if (chunks.isEmpty()) return
+        if (chunks.isEmpty() || summaryPlayback) return
         // Manual skip: never a natural end, even when the cursor sits on the
         // last chunk (atEnd would be true there anyway).
         chapterEndedNaturally = false
@@ -617,9 +668,9 @@ class TtsController(
     }
 
     override fun stop() {
-        _lastStoppedSession = sessions.load()
+        _lastStoppedSession = if (summaryPlayback) null else sessions.load()
         clearSleepTimer()
-        resetPlayback(clearSession = true)
+        resetPlayback(clearSession = !summaryPlayback)
     }
 
     private fun resetPlayback(clearSession: Boolean) {
@@ -641,7 +692,10 @@ class TtsController(
         sessionTranslated = false
         bookUrl = ""
         chapterIndex = 0
-        if (clearSession) sessions.clear(immediate = true)
+        if (clearSession) {
+            summaryPlayback = false
+            sessions.clear(immediate = true)
+        }
         setState(TtsState(status = TtsStatus.Idle))
     }
 
@@ -844,7 +898,7 @@ class TtsController(
             status = status,
             currentChunk = index,
             chunkCount = chunks.size,
-            blockId = chunk.blockId,
+            blockId = if (summaryPlayback) null else chunk.blockId,
             sentenceIndex = chunk.sentenceIndex,
             // Do not paint the whole sentence before the platform reports its
             // first word range; that looked like a full-sentence flash.
@@ -855,6 +909,7 @@ class TtsController(
                 chunk.endOffset
             },
             translated = chunk.translated,
+            isSummary = summaryPlayback,
             atEnd = index >= chunks.lastIndex,
             estimatedTotalSeconds = totalSeconds,
             estimatedRemainingSeconds = remainingSeconds,
@@ -1036,6 +1091,7 @@ class TtsController(
         immediate: Boolean = false,
         background: Boolean = false,
     ) {
+        if (summaryPlayback) return
         val chunk = chunks.getOrNull(current) ?: return
         if (bookUrl.isBlank()) return
         sessions.save(
@@ -1112,6 +1168,18 @@ class TtsController(
             current = index
             active = false
             persist(wasPlaying = false, immediate = true)
+            if (summaryPlayback) {
+                clearSleepTimer()
+                setState(
+                    _state.value.copy(
+                        status = TtsStatus.Idle,
+                        isSummary = true,
+                        atEnd = true,
+                        estimatedRemainingSeconds = 0,
+                    ),
+                )
+                return
+            }
             val timer = _sleepTimer.value
             if (timer?.mode == TtsSleepTimerMode.Chapters) {
                 val left = timer.chaptersRemaining - 1

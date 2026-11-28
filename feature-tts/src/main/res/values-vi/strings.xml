@@ -155,4 +155,5 @@
     <string name="tts_notification_brand">MIRUTIME · TTS</string>
     <string name="rd_tts_voice_translation_slot">Giọng đọc bản dịch</string>
     <string name="rd_tts_voice_original_slot">Giọng đọc bản gốc</string>
+    <string name="rd_tts_summary_badge">Tóm tắt</string>
 </resources>

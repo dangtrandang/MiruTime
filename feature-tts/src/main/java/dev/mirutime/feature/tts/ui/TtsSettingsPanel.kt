@@ -169,6 +169,7 @@ fun TtsMiniPlayer(
     onPrevParagraph: () -> Unit,
     onNextParagraph: () -> Unit,
     modifier: Modifier = Modifier,
+    isSummary: Boolean = false,
 ) {
     val playing = status == TtsStatus.Playing || status == TtsStatus.Loading
     val session = playing || status == TtsStatus.Paused
@@ -211,17 +212,26 @@ fun TtsMiniPlayer(
                 enabled = session,
                 onClick = onNextParagraph,
             )
-            MiniIconAction(
-                icon = Icons.Filled.TouchApp,
-                description = stringResource(R.string.rd_tts_start_here),
-                onClick = onStartHere,
-            )
-            MiniIconAction(
-                icon = Icons.Filled.Search,
-                description = stringResource(R.string.rd_tts_focus),
-                enabled = session,
-                onClick = onFocus,
-            )
+            if (!isSummary) {
+                MiniIconAction(
+                    icon = Icons.Filled.TouchApp,
+                    description = stringResource(R.string.rd_tts_start_here),
+                    onClick = onStartHere,
+                )
+                MiniIconAction(
+                    icon = Icons.Filled.Search,
+                    description = stringResource(R.string.rd_tts_focus),
+                    enabled = session,
+                    onClick = onFocus,
+                )
+            } else {
+                Text(
+                    text = stringResource(R.string.rd_tts_summary_badge),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.tertiary,
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                )
+            }
             Spacer(Modifier.weight(1f))
             if (session) MiniStopButton(onStop = onStop)
         }
