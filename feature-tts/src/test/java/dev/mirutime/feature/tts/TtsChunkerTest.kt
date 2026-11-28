@@ -57,6 +57,17 @@ class TtsChunkerTest {
     }
 
     @Test
+    fun `translation session rejects missing and blank translations`() {
+        val doc = document(paragraph(0, "Original one."), paragraph(1, "Original two."),
+            paragraph(2, "Original three."))
+        val chunks = TtsChunker.chunks(doc, mapOf(0 to "Translated.", 1 to "  "),
+            translationOnly = true)
+        assertTrue(chunks.isEmpty())
+        assertTrue(TtsChunker.chunks(doc, emptyMap(), translationOnly = true).isEmpty())
+        assertEquals(3, TtsChunker.chunks(doc).size)
+    }
+
+    @Test
     fun `long text is split into bounded chunks`() {
         val text = (1..1200).joinToString(" ") { "word$it" }
         val doc = document(paragraph(0, text))

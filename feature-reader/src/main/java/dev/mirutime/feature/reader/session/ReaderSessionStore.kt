@@ -292,18 +292,30 @@ class ReaderSessionStore(
     }
 
     suspend fun prefetch() {
-        val next = nextChapterIndex() ?: return
-        if (_state.value.documents[next] != null) return
-        val status = _state.value.statuses[next]
-        if (status == ChapterLoadStatus.Ready || status == ChapterLoadStatus.Loading) return
-        val document = loadChapter(next, null, false, false) ?: return
-        MiruLog.event("reader", "prefetch", "chapter" to next)
-        // Translate the whole chapter now, while the user is still reading the
-        // previous one: waiting for the screen or a TTS event leaves the first
-        // painted frame of the next chapter in the original language.
-        prefetchTranslation?.let { ensure ->
-            MiruLog.event("reader", "prefetch-translation", "chapter" to next)
-            ensure(next, document)
+        val active = _state.value.activeChapterIndex
+        // Submit the visible chapter before speculative work; the controller
+        // deduplicates requests and applies the same cache and quota policy.
+        _state.value.documents[active]?.let { prefetchTranslation?.invoke(active, it) }
+        var cursor = active
+        repeat(2) {
+            val next = nextChapterIndex(cursor) ?: return
+            cursor = next
+            var document = _state.value.documents[next]
+            if (document == null) {
+                val status = _state.value.statuses[next]
+                if (status == ChapterLoadStatus.Ready || status == ChapterLoadStatus.Loading ||
+                    status is ChapterLoadStatus.Failed) return
+                val token = beginLoad(next) ?: return
+                try {
+                    document = _state.value.documents[next]
+                        ?: loadChapter(next, null, false, false)
+                } finally {
+                    endLoad(next, token)
+                }
+            }
+            val loaded = document ?: return
+            MiruLog.event("reader", "prefetch", "chapter" to next)
+            prefetchTranslation?.invoke(next, loaded)
         }
     }
 

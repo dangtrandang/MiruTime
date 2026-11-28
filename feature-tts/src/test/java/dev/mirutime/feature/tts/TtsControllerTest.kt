@@ -227,7 +227,7 @@ class TtsControllerTest {
         controller.skipNextChapter()
         assertEquals(TtsStatus.Paused, controller.state.value.status)
 
-        advanceTimeBy(30_001)
+        advanceTimeBy(610_001)
         runCurrent()
 
         assertEquals(TtsStatus.Paused, controller.state.value.status)
@@ -625,7 +625,7 @@ class TtsControllerTest {
         assertTrue(
             controller.restore(
                 document,
-                emptyMap(),
+                mapOf(0 to "First sentence. Second sentence."),
                 session(),
                 language = TtsLanguage.Translation,
             ),
@@ -636,7 +636,7 @@ class TtsControllerTest {
     }
 
     @Test
-    fun `translation language keeps the translated voice without a translation map`() = runTest {
+    fun `translation language rejects missing translations`() = runTest {
         val engine = FakeEngine()
         val settings = InMemoryTtsSettingsStore(
             TtsSettings(voiceId = "voice-a", translatedVoiceId = "voice-b"),
@@ -650,11 +650,8 @@ class TtsControllerTest {
             language = TtsLanguage.Translation,
         )
 
-        // An explicit Translation language (the reader only asks for it when the
-        // chapter has translated text) keeps the translated voice even for an
-        // empty map; the text falls back to the original.
-        assertEquals("voice-b", engine.voice)
-        assertEquals(listOf("First sentence.", "Second sentence"), engine.spokenTexts)
+        assertEquals(TtsStatus.Failed, controller.state.value.status)
+        assertTrue(engine.spokenTexts.isEmpty())
     }
 
     @Test
@@ -1895,16 +1892,16 @@ class TtsControllerTest {
         )
         val controller = TtsController(engine, this, InMemoryTtsSessionStore(), settings)
 
-        // Start in Translation when block 1 is not yet translated.
+        // Start with a complete translation, then replace it with a revised one.
         controller.playFrom(
             document = multiBlockDoc,
-            translations = mapOf(0 to "Перевод ноль."),
+            translations = mapOf(0 to "Перевод ноль.", 1 to "Старый перевод."),
             blockIndex = 0,
             language = TtsLanguage.Translation,
         )
-        assertEquals("Original one.", engine.spokenTexts[1])
+        assertEquals("Старый перевод.", engine.spokenTexts[1])
 
-        // Block 1 finishes translating later: seekToBlock must rebuild chunks to speak the translation.
+        // A revised translation must rebuild chunks instead of using the cached session.
         controller.seekToBlock(
             document = multiBlockDoc,
             translations = mapOf(0 to "Перевод ноль.", 1 to "Перевод один."),

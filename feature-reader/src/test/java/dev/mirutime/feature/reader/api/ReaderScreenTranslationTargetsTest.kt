@@ -7,7 +7,7 @@ class ReaderScreenTranslationTargetsTest {
     @Test
     fun `loaded previous chapters are ensured after the active and next`() {
         assertEquals(
-            listOf(5, 6, 4, 3),
+            listOf(5, 6, 7, 4, 3),
             translationEnsureTargets(
                 activeChapterIndex = 5,
                 loadedChapterIndices = setOf(3, 4, 5, 6),
@@ -18,7 +18,7 @@ class ReaderScreenTranslationTargetsTest {
     @Test
     fun `loaded chapters beyond the prefetch window are not translated`() {
         assertEquals(
-            listOf(5, 6, 4),
+            listOf(5, 6, 7, 4),
             translationEnsureTargets(5, setOf(4, 5, 6, 8)),
         )
     }
@@ -26,7 +26,7 @@ class ReaderScreenTranslationTargetsTest {
     @Test
     fun `targets are unique when active and loaded overlap`() {
         assertEquals(
-            listOf(1, 2),
+            listOf(1, 2, 3),
             translationEnsureTargets(1, setOf(1, 2)),
         )
     }
@@ -38,7 +38,7 @@ class ReaderScreenTranslationTargetsTest {
             translationEnsureTargets(
                 activeChapterIndex = 1000,
                 loadedChapterIndices = setOf(999, 1000, 1001),
-                nextChapterIndex = 1001,
+                nextChapterIndices = listOf(1001),
             ),
         )
     }

@@ -668,7 +668,9 @@ fun ReaderScreen(
         translationEnsureTargets(
             activeChapterIndex = state.activeChapterIndex,
             loadedChapterIndices = state.documents.keys,
-            nextChapterIndex = nextChapterIndex,
+            nextChapterIndices = state.chapters
+                .dropWhile { it.index != state.activeChapterIndex }
+                .drop(1).take(2).map { it.index },
         ).forEach { index ->
             val document = state.documents[index] ?: return@forEach
             val expected = expectedConfigKeys[document.chapterUrl]
@@ -907,11 +909,70 @@ fun ReaderScreen(
             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
         }
     }
+    // A manual play request must not fall back to the original while the
+    // translation for this exact chapter/configuration is still in flight.
+    var pendingTts by remember(bookUrl) { mutableStateOf<PendingManualTts?>(null) }
+    LaunchedEffect(pendingTts, state.activeChapterIndex, activeDocument, mode,
+        graph.settings.parallelEnabled, graph.settings.parallelOrder, visibleTranslations,
+        expectedConfigKeys) {
+        val pending = pendingTts ?: return@LaunchedEffect
+        val document = activeDocument
+        if (document == null || state.activeChapterIndex != pending.chapterIndex ||
+            document.chapterUrl != pending.chapterUrl ||
+            expectedConfigKeys[document.chapterUrl] != pending.configKey ||
+            !manualTtsNeedsTranslation(mode, graph.settings.parallelEnabled,
+                graph.settings.parallelOrder, document.translationOnly)) {
+            pendingTts = null
+            graph.tts.stop()
+            return@LaunchedEffect
+        }
+        val translation = visibleTranslations[document.chapterUrl]
+        when (translation?.status) {
+            ReaderTranslationStatus.Failed -> {
+                pendingTts = null
+                graph.tts.stop()
+            }
+            ReaderTranslationStatus.Ready -> {
+                pendingTts = null
+                if (translation.translations.isEmpty()) {
+                    graph.tts.stop()
+                } else {
+                    val source = ttsSource(document)
+                    val anchor = store.state.value.anchor?.takeIf { it.chapterUrl == document.chapterUrl }
+                    val cursor = graph.tts.state.value.blockId?.takeIf {
+                        pending.resume && it.chapterUrl == document.chapterUrl
+                    }
+                    // Rebuild even for a paused translated session: its chunks may
+                    // belong to the previous translation configuration.
+                    graph.tts.playFrom(document, source.translations, cursor?.index ?: anchor?.blockId?.index,
+                        if (cursor != null) 0 else anchor?.charOffset ?: 0, source.language)
+                }
+            }
+            else -> Unit
+        }
+    }
+    fun deferManualTts(document: ReaderDocument, resume: Boolean): Boolean {
+        if (!manualTtsNeedsTranslation(mode, graph.settings.parallelEnabled,
+                graph.settings.parallelOrder, document.translationOnly)) return false
+        val entry = visibleTranslations[document.chapterUrl]
+        if (entry?.status == ReaderTranslationStatus.Ready && entry.translations.isNotEmpty()) return false
+        val key = expectedConfigKeys[document.chapterUrl] ?: return true
+        if (entry?.status == ReaderTranslationStatus.Failed ||
+            (entry?.status == ReaderTranslationStatus.Ready && entry.translations.isEmpty())) {
+            graph.tts.stop()
+            return true
+        }
+        if (!resume) graph.tts.stop()
+        pendingTts = PendingManualTts(document.chapterIndex, document.chapterUrl, key, resume)
+        graph.translation.ensureChapter(bookUrl, document.chapterIndex, document)
+        return true
+    }
     // One start path for "start"/"start here": begin at the visible anchor, not
     // the chapter top, so a restarted TTS (including after a sleep-timer stop)
     // continues where the reader is. The anchor is written by the feed/pager.
     fun startTtsAtAnchor() {
         val document = activeDocument ?: return
+        if (deferManualTts(document, resume = false)) return
         val anchor = store.state.value.anchor?.takeIf { it.chapterUrl == document.chapterUrl }
         val source = ttsSource(document)
         dev.mirutime.core.log.MiruLog.event(
@@ -933,9 +994,16 @@ fun ReaderScreen(
     val toggleTts: () -> Unit = {
         ensureTtsNotificationPermission()
         val document = activeDocument
-        if (document != null) {
+        if (pendingTts != null) {
+            pendingTts = null
+            graph.tts.stop()
+        } else if (handoffInProgress) {
+            graph.tts.pause()
+        } else if (document != null) {
             val status = graph.tts.state.value.status
-            if (status == TtsStatus.Idle || status == TtsStatus.Failed) {
+            if (status == TtsStatus.Paused && deferManualTts(document, resume = true)) {
+                Unit
+            } else if (status == TtsStatus.Idle || status == TtsStatus.Failed) {
                 startTtsAtAnchor()
             } else {
                 val source = ttsSource(document)
@@ -944,10 +1012,12 @@ fun ReaderScreen(
         }
     }
     val stopTts: () -> Unit = {
+        pendingTts = null
         graph.ttsCoordinator.stop()
     }
     // "Start here" uses the reader's own visible anchor.
     val startTtsHere: () -> Unit = {
+        pendingTts = null
         ensureTtsNotificationPermission()
         startTtsAtAnchor()
     }
@@ -1646,10 +1716,10 @@ private fun BoxScope.ReaderContent(
 internal fun translationEnsureTargets(
     activeChapterIndex: Int,
     loadedChapterIndices: Collection<Int>,
-    nextChapterIndex: Int? = activeChapterIndex + 1,
+    nextChapterIndices: List<Int> = listOf(activeChapterIndex + 1, activeChapterIndex + 2),
 ): List<Int> = buildList {
     add(activeChapterIndex)
-    nextChapterIndex?.let(::add)
+    addAll(nextChapterIndices)
     addAll(loadedChapterIndices.filter { it < activeChapterIndex }.sortedDescending())
 }.distinct()
 
@@ -1724,6 +1794,21 @@ internal class ChapterConfigKeyCache {
  * voice) when it does not. Without the parallel layout the language follows the
  * translation map. Either way the voice follows the text that is spoken.
  */
+internal data class PendingManualTts(
+    val chapterIndex: Int,
+    val chapterUrl: String,
+    val configKey: String,
+    val resume: Boolean,
+)
+
+internal fun manualTtsNeedsTranslation(
+    mode: ReaderTranslationMode?,
+    parallelEnabled: Boolean,
+    parallelOrder: String,
+    translationOnly: Boolean,
+): Boolean = mode?.hasPair == true && !translationOnly &&
+    !(parallelEnabled && parallelOrder == "ORIGINAL_FIRST")
+
 internal data class TtsTextSource(val translations: Map<Int, String>, val language: TtsLanguage)
 
 internal fun ttsTextSource(

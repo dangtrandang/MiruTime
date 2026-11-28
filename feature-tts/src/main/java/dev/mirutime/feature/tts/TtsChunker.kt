@@ -30,11 +30,22 @@ data class TtsChunk(
 object TtsChunker {
     private const val MAX_CHARS = 3_800 // TextToSpeech max input is ~4000
 
-    fun chunks(document: ReaderDocument, translations: Map<Int, String> = emptyMap()): List<TtsChunk> {
+    fun chunks(
+        document: ReaderDocument,
+        translations: Map<Int, String> = emptyMap(),
+        translationOnly: Boolean = false,
+    ): List<TtsChunk> {
+        // Never silently omit readable paragraphs from an incomplete translation.
+        if (translationOnly && document.blocks.any { block ->
+                (block.kind == BlockKind.Heading || block.kind == BlockKind.Paragraph) &&
+                    block.original.isNotBlank() && SpeechText.noiseReason(block.original) == null &&
+                    translations[block.id.index].isNullOrBlank()
+            }) return emptyList()
         val out = mutableListOf<TtsChunk>()
         for (block in document.blocks) {
             if (block.kind != BlockKind.Heading && block.kind != BlockKind.Paragraph) continue
             val translated = translations[block.id.index]?.takeIf { it.isNotBlank() }
+            if (translationOnly && translated == null) continue
             val text = translated ?: block.original
             SpeechText.noiseReason(text)?.let { reason ->
                 MiruLog.event("tts", "skip", "reason" to reason.name, "block" to block.id.index)

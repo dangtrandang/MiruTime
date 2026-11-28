@@ -130,6 +130,9 @@ class PluginHttpClient(
     // 20 is the browser-shaped default; a bounded lane (repo/update, images)
     // passes a smaller value through its own client instead of a per-call knob.
     private val maxRedirects: Int = MAX_REDIRECTS,
+    // Translation requests are bounded by their provider coroutine timeout instead.
+    private val socketTimeoutMs: Long = 10_000,
+    private val enableTransportRetryLadder: Boolean = true,
 ) {
     private val requestBuilder = PluginRequestBuilder(systemInfo, metadata.userAgentPreset)
     private val bodyLimiter = BodySizeLimiter(maxResponseBytes)
@@ -144,7 +147,7 @@ class PluginHttpClient(
         // The retry ladder (sendRequest) overrides these per attempt.
         install(HttpTimeout) {
             connectTimeoutMillis = 10_000
-            socketTimeoutMillis = 10_000
+            socketTimeoutMillis = socketTimeoutMs
         }
         // Transparently decode gzip/deflate/br response bodies. Ktor core does NOT
         // decompress; without this a compressed body arrives raw. Registered from
@@ -168,7 +171,7 @@ class PluginHttpClient(
         // never retried on two axes at once.
         // Status backoff retries (429/502/503/504), after the CF challenge check
         // in shouldRetry so a challenge never consumes an attempt.
-        install(TransportRetryLadder)
+        if (enableTransportRetryLadder) install(TransportRetryLadder)
         install(ServerErrorRetryInterceptor)
         // Redirects are followed manually in fetchFollowingRedirects so the SSRF
         // guard can re-validate EVERY hop (Ktor's built-in follower has no hook).

@@ -31,6 +31,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -109,6 +110,7 @@ class TtsChapterCoordinatorTest {
         override val state = MutableStateFlow(TtsState())
         override var sessionLanguage: TtsLanguage? = null
         val switched = mutableListOf<Triple<Int, TtsLanguage, Map<Int, String>>>()
+        override val handoffPendingState = MutableStateFlow(false)
         private val requests = MutableSharedFlow<TtsChapterDirection>(extraBufferCapacity = 4)
         override val chapterRequests: SharedFlow<TtsChapterDirection> = requests.asSharedFlow()
         override var chapterEndedNaturally: Boolean = true
@@ -152,6 +154,7 @@ class TtsChapterCoordinatorTest {
         }
 
         fun request(direction: TtsChapterDirection) {
+            handoffPendingState.value = true
             requests.tryEmit(direction)
         }
     }
@@ -464,8 +467,9 @@ class TtsChapterCoordinatorTest {
         tts.request(TtsChapterDirection.Next)
         advanceUntilIdle()
 
-        // The painted screen would hide this entry too: it must not be spoken.
-        assertEquals(listOf(TtsLanguage.Original), tts.languages)
+        // The painted screen hides this stale entry, so speech must not start.
+        assertTrue(tts.languages.isEmpty())
+        assertEquals(1, tts.stops)
         coordinator.close()
     }
 
@@ -492,4 +496,118 @@ class TtsChapterCoordinatorTest {
         assertEquals(listOf(TtsLanguage.Original), tts.languages)
         coordinator.close()
     }
+    @Test
+    fun `handoff waits for translation then speaks it`() = runTest {
+        val repo = Repo(chapters, docs)
+        val store = ReaderSessionStore(repo, Positions(), Cfg(), ReadTracker(repo), this)
+        store.open("book", 1, restoreSaved = false)
+        advanceUntilIdle()
+        val tts = FakeTts().apply { state.value = playing(1) }
+        val translation = FakeTranslation(activeModeValue = ReaderTranslationMode("en", "ru", "provider"))
+        val coordinator = coordinator(tts, store, this, translation = translation).also { it.start() }
+        runCurrent()
+        tts.request(TtsChapterDirection.Next)
+        runCurrent()
+        assertTrue(tts.played.isEmpty())
+        assertTrue(coordinator.handoffInProgress.value)
+        advanceTimeBy(120_000)
+        runCurrent()
+        assertTrue(tts.played.isEmpty())
+        translation.state.value = mapOf("book#chapter=2" to ReaderChapterTranslation(
+            dev.mirutime.feature.reader.api.ReaderTranslationStatus.Ready,
+            mapOf(0 to "translated"), "key", "book",
+        ))
+        runCurrent()
+        assertEquals(listOf(TtsLanguage.Translation), tts.languages)
+        assertFalse(coordinator.handoffInProgress.value)
+        coordinator.close()
+    }
+
+    @Test
+    fun `failed translation stops handoff without speaking original`() = runTest {
+        val repo = Repo(chapters, docs)
+        val store = ReaderSessionStore(repo, Positions(), Cfg(), ReadTracker(repo), this)
+        store.open("book", 1, restoreSaved = false)
+        advanceUntilIdle()
+        val tts = FakeTts().apply { state.value = playing(1) }
+        val translation = FakeTranslation(activeModeValue = ReaderTranslationMode("en", "ru", "provider"))
+        val coordinator = coordinator(tts, store, this, translation = translation).also { it.start() }
+        runCurrent()
+        tts.request(TtsChapterDirection.Next)
+        runCurrent()
+        translation.state.value = mapOf("book#chapter=2" to ReaderChapterTranslation(
+            dev.mirutime.feature.reader.api.ReaderTranslationStatus.Failed,
+            emptyMap(), "key", "book",
+        ))
+        runCurrent()
+        assertTrue(tts.played.isEmpty())
+        assertEquals(1, tts.stops)
+        assertFalse(coordinator.handoffInProgress.value)
+        coordinator.close()
+    }
+
+    @Test
+    fun `cancelled handoff exits immediately without playing or reporting failure`() = runTest {
+        val repo = Repo(chapters, docs)
+        val store = ReaderSessionStore(repo, Positions(), Cfg(), ReadTracker(repo), this)
+        store.open("book", 1, restoreSaved = false)
+        advanceUntilIdle()
+        val tts = FakeTts().apply { state.value = playing(1) }
+        val translation = FakeTranslation(activeModeValue = ReaderTranslationMode("en", "ru", "provider"))
+        val coordinator = coordinator(tts, store, this, translation = translation).also { it.start() }
+        runCurrent()
+        tts.request(TtsChapterDirection.Next)
+        runCurrent()
+        assertTrue(coordinator.handoffInProgress.value)
+        tts.handoffPendingState.value = false
+        runCurrent()
+        assertFalse(coordinator.handoffInProgress.value)
+        assertTrue(tts.played.isEmpty())
+        assertEquals(0, tts.stops)
+        coordinator.close()
+    }
+
+    @Test
+    fun `translation-only handoff does not await synthetic translation`() = runTest {
+        val translatedDocs = docs + (2 to docs.getValue(2).copy(translationOnly = true))
+        val repo = Repo(chapters, translatedDocs)
+        val store = ReaderSessionStore(repo, Positions(), Cfg(), ReadTracker(repo), this)
+        store.open("book", 1, restoreSaved = false)
+        advanceUntilIdle()
+        val tts = FakeTts().apply { state.value = playing(1) }
+        val translation = FakeTranslation(activeModeValue = ReaderTranslationMode("en", "ru", "provider"))
+        val coordinator = coordinator(tts, store, this, translation = translation).also { it.start() }
+        runCurrent()
+        tts.request(TtsChapterDirection.Next)
+        runCurrent()
+        assertEquals(listOf("book#chapter=2"), tts.played)
+        coordinator.close()
+    }
+
+    @Test
+    fun `changed config during wait never speaks stale translation`() = runTest {
+        val repo = Repo(chapters, docs)
+        val store = ReaderSessionStore(repo, Positions(), Cfg(), ReadTracker(repo), this)
+        store.open("book", 1, restoreSaved = false)
+        advanceUntilIdle()
+        val tts = FakeTts().apply { state.value = playing(1) }
+        val translation = FakeTranslation(
+            activeModeValue = ReaderTranslationMode("en", "ru", "provider"),
+            configKeyValue = "old",
+        )
+        val coordinator = coordinator(tts, store, this, translation = translation).also { it.start() }
+        runCurrent()
+        tts.request(TtsChapterDirection.Next)
+        runCurrent()
+        translation.configKeyValue = "new"
+        translation.state.value = mapOf("book#chapter=2" to ReaderChapterTranslation(
+            dev.mirutime.feature.reader.api.ReaderTranslationStatus.Ready,
+            mapOf(0 to "stale"), "old", "book",
+        ))
+        runCurrent()
+        assertTrue(tts.played.isEmpty())
+        assertEquals(1, tts.stops)
+        coordinator.close()
+    }
+
 }

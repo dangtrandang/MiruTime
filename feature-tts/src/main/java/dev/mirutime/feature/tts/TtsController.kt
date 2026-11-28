@@ -218,8 +218,11 @@ class TtsController(
     // Set when a chapter hand-off is requested and not yet applied. Stop, pause,
     // timer, close and explicit starts clear it, so a stale request can never
     // resurrect playback.
-    @Volatile
-    private var handoffPending = false
+    private val _handoffPendingState = MutableStateFlow(false)
+    override val handoffPendingState: StateFlow<Boolean> = _handoffPendingState.asStateFlow()
+    private var handoffPending: Boolean
+        get() = _handoffPendingState.value
+        set(value) { _handoffPendingState.value = value }
     private var handoffTimeout: Job? = null
 
     /** True while a chapter hand-off is between the request and its document. */
@@ -271,7 +274,7 @@ class TtsController(
         handoffTimeout = null
         _lastStoppedSession = null
         val spoken = sessionTranslations(language, translations)
-        val next = TtsChunker.chunks(document, spoken)
+        val next = TtsChunker.chunks(document, spoken, translationOnly = language == TtsLanguage.Translation)
         if (next.isEmpty()) {
             setState(TtsState(status = TtsStatus.Failed, message = "Nothing to read"))
             return
@@ -350,7 +353,7 @@ class TtsController(
             return
         }
         val spoken = sessionTranslations(language, translations)
-        val next = TtsChunker.chunks(document, spoken)
+        val next = TtsChunker.chunks(document, spoken, translationOnly = language == TtsLanguage.Translation)
         if (next.isEmpty()) {
             setState(TtsState(status = TtsStatus.Failed, message = "Nothing to read"))
             return
@@ -395,7 +398,7 @@ class TtsController(
         if (document.chapterUrl != session.chapterUrl) return false
         if (document.chapterIndex != session.chapterIndex) return false
         val spoken = sessionTranslations(language, translations)
-        val next = TtsChunker.chunks(document, spoken)
+        val next = TtsChunker.chunks(document, spoken, translationOnly = language == TtsLanguage.Translation)
         val cursor = resolveTtsCursor(next, session) ?: return false
         stopInternal(keepStatus = true)
         pending = null
@@ -923,8 +926,7 @@ class TtsController(
 
     /**
      * The text a session speaks. An Original session never reads the
-     * translation; a Translation session reads it and falls back to the
-     * original text while the translation has not arrived yet.
+     * translation; a Translation session rejects an incomplete chapter.
      */
     private fun sessionTranslations(
         language: TtsLanguage,
@@ -1234,5 +1236,5 @@ internal fun ttsStartIndex(
 }
 
 /** A chapter hand-off that never arrives must not hold Loading forever. */
-private const val HandoffTimeoutMs = 30_000L
+private const val HandoffTimeoutMs = 610_000L
 private const val LOOKAHEAD_CHUNKS = 4

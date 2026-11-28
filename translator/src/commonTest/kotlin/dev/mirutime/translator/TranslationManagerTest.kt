@@ -207,30 +207,25 @@ class TranslationManagerTest {
     }
 
     @Test
-    fun geminiTruncatedResponseIsRetried() = networkTest {
-        val inner = """{"translations":[{"id":"1","text":"Hola"}]}"""
-        val success = """{"candidates":[{"content":{"parts":[{"text":${JsonPrimitive(inner)}}]},"finishReason":"STOP"}]}"""
+    fun geminiUnsplittableTruncationIsNotRetried() = networkTest {
         val truncated = """{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[]}}]}"""
         var calls = 0
         val engine = MockEngine {
             calls++
             respond(
-                content = if (calls == 1) truncated else success,
+                content = truncated,
                 status = HttpStatusCode.OK,
                 headers = headersOf(HttpHeaders.ContentType, "application/json"),
             )
         }
         val manager = TranslationManagerImpl(
             client = HttpClient(engine),
-            configs = listOf(
-                config(ProviderId.GEMINI, "https://test/gemini", maxAttempts = 2),
-            ),
+            configs = listOf(config(ProviderId.GEMINI, "https://test/gemini", maxAttempts = 2)),
         )
 
-        val result = manager.translateBatch(request(ProviderId.GEMINI, "Hello")).requireOk()
-
-        assertEquals("Hola", result.translations["1"])
-        assertEquals(2, calls)
+        val error = manager.translateBatch(request(ProviderId.GEMINI, "H")).requireErr()
+        assertIs<TranslationError.Truncated>(error)
+        assertEquals(1, calls)
     }
 
     @Test

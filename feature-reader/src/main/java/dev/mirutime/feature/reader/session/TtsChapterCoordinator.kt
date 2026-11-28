@@ -9,6 +9,7 @@ import dev.mirutime.feature.reader.api.translationEnsureTargets
 import dev.mirutime.feature.reader.api.ttsHandoffApplies
 import dev.mirutime.feature.reader.api.ChapterConfigKeyCache
 import dev.mirutime.feature.reader.api.ReaderChapterTranslation
+import dev.mirutime.feature.reader.api.ReaderTranslationStatus
 import dev.mirutime.feature.reader.api.TtsTextSource
 import dev.mirutime.feature.reader.api.ttsTextSource
 import dev.mirutime.feature.tts.TtsChapterDirection
@@ -27,6 +28,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.launch
 
 /**
@@ -238,6 +241,41 @@ class TtsChapterCoordinator(
                 translation.ensureChapter(bookUrl, index, next)
             }
             if (generation != handoffGeneration) return
+            // Do not speak a chapter's original while its requested translation
+            // is still loading. ORIGINAL_FIRST is an explicit original-text mode.
+            val requestedMode = translation.activeMode(bookUrl)
+            val needsTranslation = requestedMode?.hasPair == true && !document.translationOnly &&
+                !(settings.parallelEnabled && settings.parallelOrder == "ORIGINAL_FIRST")
+            if (needsTranslation) {
+                val requestedPrompt = translation.promptKey(bookUrl)
+                val expectedKey = configKeys.keyFor(
+                    document, requestedMode, requestedPrompt,
+                ) { targetDocument -> translation.chapterConfigKey(bookUrl, targetDocument) }
+                fun configChanged(): Boolean = translation.activeMode(bookUrl) != requestedMode ||
+                    translation.promptKey(bookUrl) != requestedPrompt ||
+                    translation.chapterConfigKey(bookUrl, document) != expectedKey
+                val result = withTimeoutOrNull(600_000L) {
+                    combine(translation.state, tts.handoffPendingState) { entries, pending ->
+                        val entry = entries[document.chapterUrl]?.takeIf {
+                            it.bookUrl == bookUrl && (expectedKey == null || it.configKey == expectedKey)
+                        }
+                        pending to entry
+                    }.first { (pending, entry) ->
+                        !pending || configChanged() ||
+                            (entry != null && entry.status != ReaderTranslationStatus.Loading)
+                    }
+                }
+                // A user pause, stop, or sleep timer invalidated the request.
+                // Never resume it and never report a translation error for it.
+                if (result?.first == false) return
+                val entry = result?.second
+                if (configChanged() || entry?.status != ReaderTranslationStatus.Ready || entry.translations.isEmpty()) {
+                    tts.stop()
+                    _events.tryEmit(Event.Failed("translation"))
+                    return
+                }
+            }
+            if (generation != handoffGeneration) return
             // Same entry the reader would paint: an entry from another parse or
             // config must not be spoken with the wrong language.
             val source = textSource(bookUrl, document, translation.state.value)
@@ -360,7 +398,9 @@ class TtsChapterCoordinator(
                 val (documentKeys, bookUrl) = documentsAndBook
                 if (bookUrl.isNullOrBlank()) return@collect
                 val documents = session.state.value.documents
-                val targets = translationEnsureTargets(active, documentKeys)
+                val nextChapterIndices = session.state.value.chapters
+                    .dropWhile { it.index != active }.drop(1).take(2).map { it.index }
+                val targets = translationEnsureTargets(active, documentKeys, nextChapterIndices = nextChapterIndices)
                 // The visible chapter never gets translated when `active` lags
                 // behind the chapter on screen: show both sides here.
                 MiruLog.event(

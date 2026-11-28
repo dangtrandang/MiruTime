@@ -11,6 +11,7 @@ import kotlinx.coroutines.flow.StateFlow
 interface TtsHandoffSource {
     val state: StateFlow<TtsState>
     val chapterRequests: SharedFlow<TtsChapterDirection>
+    val handoffPendingState: StateFlow<Boolean>
     val chapterEndedNaturally: Boolean
     val lastStoppedSession: TtsSession?
 

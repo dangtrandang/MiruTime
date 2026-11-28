@@ -374,6 +374,7 @@ class TranslationController(
                     return
                 }
             }
+            val startNanos = System.nanoTime()
             val outcome = try {
                 withTimeout(chapterTimeout) {
                     MiruLog.event(
@@ -387,6 +388,7 @@ class TranslationController(
                 }
             } catch (timeout: TimeoutCancellationException) {
                 if (forgotten()) return
+                logChapterFailure(request.provider, "timeout", null, startNanos)
                 // Bounded attempt: a normal request persists the failure;
                 // a forced one keeps whatever the user already had.
                 MiruLog.w(
@@ -401,7 +403,7 @@ class TranslationController(
                 handleInnerCancellation(cancellation)
                 return
             } catch (error: Exception) {
-                MiruLog.e("translation", "chapter translation failed", error)
+                logChapterFailure(request.provider, "exception", null, startNanos)
                 null
             }
             when (outcome) {
@@ -450,6 +452,8 @@ class TranslationController(
                     entry.outcome?.complete(true)
                 }
                 is Outcome.Err -> {
+                    val (type, status) = chapterFailureFields(outcome.error)
+                    logChapterFailure(request.provider, type, status, startNanos)
                     if (forgotten()) return
                     MiruLog.event(
                         "translation",

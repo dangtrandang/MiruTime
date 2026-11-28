@@ -6,6 +6,7 @@ import dev.mirutime.app.di.host.AndroidSystemInfo
 import dev.mirutime.app.di.host.AppCookieStore
 import dev.mirutime.app.di.host.MiruCoreLogger
 import dev.mirutime.app.features.settings.data.AppSettings
+import dev.mirutime.app.features.translation.data.GeminiTimedHttpClient
 import dev.mirutime.app.features.translation.data.LocalNetworkAccess
 import dev.mirutime.app.features.translation.data.TranslationSettingsSnapshot
 import dev.mirutime.app.features.translation.data.resolveProviderConfigs
@@ -16,6 +17,7 @@ import dev.mirutime.core.api.SUPPORTED_PLUGIN_API
 import dev.mirutime.core.network.PluginHttpClient
 import dev.mirutime.core.network.cf.CfGate
 import dev.mirutime.translator.CoreTranslationHttpClient
+import dev.mirutime.translator.TranslationHttpClient
 import dev.mirutime.translator.TranslationManager
 import dev.mirutime.translator.TranslationManagerImpl
 import io.ktor.client.engine.HttpClientEngine
@@ -36,8 +38,8 @@ class TranslationGraph(context: Context, gate: CfGate, engine: HttpClientEngine)
     // provider may point at a user-run local server (Ollama/LM Studio on
     // 10.0.2.2 or 192.168.x), which SafeDns would reject. The plugin engine
     // keeps the address gate.
-    private val http: CoreTranslationHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
-        CoreTranslationHttpClient(
+    private val http: TranslationHttpClient by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        GeminiTimedHttpClient(CoreTranslationHttpClient(
             PluginHttpClient(
                 metadata = TRANSLATION_METADATA,
                 systemInfo = AndroidSystemInfo,
@@ -45,13 +47,18 @@ class TranslationGraph(context: Context, gate: CfGate, engine: HttpClientEngine)
                 logger = MiruCoreLogger,
                 engine = engine,
                 gate = gate,
+                // Provider timeouts own the full request, including slow model responses.
+                // Do not apply the plugin GET retry ladder or its short socket limits.
+                socketTimeoutMs = Long.MAX_VALUE,
+                enableTransportRetryLadder = false,
+                defaultDeadlineMs = null,
             ),
             sourceId = SOURCE_ID,
             // One transport guard covers batch, metadata, title and detection:
             // a LAN endpoint without the grant or a public http base URL fails
             // before Ktor's retries/timeouts instead of surfacing a timeout.
             preflight = ::endpointError,
-        )
+        ))
     }
 
     private fun endpointError(url: String) = translationUrlError(

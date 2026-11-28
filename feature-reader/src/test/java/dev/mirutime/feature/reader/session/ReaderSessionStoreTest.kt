@@ -301,7 +301,7 @@ class ReaderSessionStoreTest {
     }
 
     @Test
-    fun `prefetch loads only the next chapter without moving the anchor`() = runTest {
+    fun `prefetch loads two next chapters without moving the anchor`() = runTest {
         val store = ReaderSessionStore(
             content = TestRepository(chapters, docs),
             positions = InMemoryPositionStore(),
@@ -314,12 +314,13 @@ class ReaderSessionStoreTest {
         advanceUntilIdle()
 
         assertTrue(store.state.value.documents.containsKey(2))
-        assertFalse("prefetch must not pull the chapter after next", store.state.value.documents.containsKey(3))
+        assertTrue(store.state.value.documents.containsKey(3))
+        assertFalse(store.state.value.documents.containsKey(4))
         assertEquals(1, store.state.value.activeChapterIndex)
     }
 
     @Test
-    fun `prefetch requests the next chapter translation once and only when it loads`() = runTest {
+    fun `prefetch requests active and two next chapter translations`() = runTest {
         val requested = mutableListOf<Pair<Int, String>>()
         val repository = TestRepository(chapters, docs)
         val store = ReaderSessionStore(
@@ -334,17 +335,16 @@ class ReaderSessionStoreTest {
         store.open("book", 1, restoreSaved = false)
         advanceUntilIdle()
 
-        // The prefetch of chapter 2 asks for its whole translation, with the
-        // document that was just loaded rather than a partial page range.
-        assertEquals(listOf(2 to "book#chapter=2"), requested)
+        // Active is queued first, then both full upcoming chapters.
+        assertEquals(listOf(1 to "book#chapter=1", 2 to "book#chapter=2", 3 to "book#chapter=3"), requested)
 
-        // Already loaded: the early return must not request it again.
+        // Already loaded documents are resubmitted to the deduplicating translation queue.
         store.prefetch()
         advanceUntilIdle()
-        assertEquals(listOf(2 to "book#chapter=2"), requested)
+        assertEquals(listOf(1 to "book#chapter=1", 2 to "book#chapter=2", 3 to "book#chapter=3", 1 to "book#chapter=1", 2 to "book#chapter=2", 3 to "book#chapter=3"), requested)
         assertEquals(1, repository.calls(2))
 
-        // Last chapter: there is no next chapter to translate.
+        // Last chapter: only the active chapter is submitted.
         val lastRequested = mutableListOf<Int>()
         val last = ReaderSessionStore(
             content = TestRepository(chapters, docs),
@@ -356,7 +356,7 @@ class ReaderSessionStoreTest {
         )
         last.open("book", 4, restoreSaved = false)
         advanceUntilIdle()
-        assertTrue(lastRequested.isEmpty())
+        assertEquals(listOf(4), lastRequested)
     }
 
     @Test
@@ -970,14 +970,14 @@ class ReaderSessionStoreTest {
         store.open("book", 2, restoreSaved = false)
         advanceUntilIdle()
 
-        // The active chapter moved history; the prefetch of chapter 3 did not.
+        // The active chapter moved history; speculative loads did not.
         assertEquals(listOf(2), repository.documentCalls)
-        assertEquals(listOf(3), repository.prefetchCalls)
+        assertEquals(listOf(3, 4), repository.prefetchCalls)
 
         store.ensurePrevious(1)
         advanceUntilIdle()
 
-        assertEquals(listOf(1, 3), repository.prefetchCalls.sorted())
+        assertEquals(listOf(1, 3, 4), repository.prefetchCalls.sorted())
         assertTrue(
             "previous load must not touch history",
             repository.documentCalls.none { it == 1 },
@@ -1182,15 +1182,15 @@ class ReaderSessionStoreTest {
 
         val pending = launch { store.goToChapter(3) }
         runCurrent()
-        // Re-opening the reader starts a fresh navigation: the old load is stale
-        // even though the same book is opened again.
-        store.open("book", 1, restoreSaved = false)
+        // Reopen at the last chapter, so its fresh prefetch cannot legitimately
+        // load chapter 3 and mask whether the old navigation published it.
+        store.open("book", 4, restoreSaved = false)
         runCurrent()
 
         slow.complete(Unit)
         pending.join()
 
-        assertEquals(1, store.state.value.activeChapterIndex)
+        assertEquals(4, store.state.value.activeChapterIndex)
         assertTrue(3 !in store.state.value.documents)
     }
 
@@ -1211,8 +1211,8 @@ class ReaderSessionStoreTest {
         store.goToChapter(4)
         advanceUntilIdle()
 
-        assertEquals(setOf(2, 4), store.state.value.documents.keys)
-        assertEquals(setOf(2, 4), store.state.value.statuses.keys)
+        assertEquals(setOf(2, 3, 4), store.state.value.documents.keys)
+        assertEquals(setOf(2, 3, 4), store.state.value.statuses.keys)
     }
 
     @Test

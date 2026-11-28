@@ -160,10 +160,12 @@ class DownloadTranslationRunner(
             if (exact == null || exact.translationId == row.translationId) {
                 mark(row, DownloadTranslationQueue.STATUS_PENDING, sourceHash = actualHash)
             }
+            val startNanos = System.nanoTime()
             when (
                 val outcome = try {
                     withTimeout(chapterTimeout) { engine.translateChapter(request) }
                 } catch (timeout: TimeoutCancellationException) {
+                    logChapterFailure(request.provider, "timeout", null, startNanos)
                     MiruLog.w(
                         "translation",
                         "download-translation timeout chapterId=${row.chapterId} " +
@@ -173,7 +175,7 @@ class DownloadTranslationRunner(
                 } catch (cancellation: CancellationException) {
                     throw cancellation
                 } catch (error: Exception) {
-                    MiruLog.e("translation", "download-translation failed", error)
+                    logChapterFailure(request.provider, "exception", null, startNanos)
                     null
                 }
             ) {
@@ -205,6 +207,8 @@ class DownloadTranslationRunner(
                     if (position < rows.lastIndex) waitBetweenChapters()
                 }
                 is Outcome.Err -> {
+                    val (type, status) = chapterFailureFields(outcome.error)
+                    logChapterFailure(request.provider, type, status, startNanos)
                     if (outcome.error.isRetryable() && attempt < MAX_ATTEMPTS) {
                         retryable++
                     } else {

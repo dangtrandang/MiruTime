@@ -81,4 +81,14 @@ class TtsTextSourceTest {
         assertEquals(TtsLanguage.Original, source.language)
         assertEquals(emptyMap<Int, String>(), source.translations)
     }
+    @Test
+    fun `manual speech waits only when translation is desired`() {
+        val mode = ReaderTranslationMode("en", "vi", "test")
+        assertEquals(true, manualTtsNeedsTranslation(mode, false, "ORIGINAL_FIRST", false))
+        assertEquals(true, manualTtsNeedsTranslation(mode, true, "TRANSLATION_FIRST", false))
+        assertEquals(false, manualTtsNeedsTranslation(mode, true, "ORIGINAL_FIRST", false))
+        assertEquals(false, manualTtsNeedsTranslation(null, false, "TRANSLATION_FIRST", false))
+        assertEquals(false, manualTtsNeedsTranslation(mode, false, "TRANSLATION_FIRST", true))
+        assertEquals(false, manualTtsNeedsTranslation(mode.copy(target = "en"), false, "TRANSLATION_FIRST", false))
+    }
 }

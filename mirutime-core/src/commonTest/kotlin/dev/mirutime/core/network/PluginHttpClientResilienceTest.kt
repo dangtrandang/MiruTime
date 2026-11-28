@@ -9,6 +9,7 @@ import dev.mirutime.core.network.cf.CfOptions
 import dev.mirutime.core.network.security.SsrfBlockedException
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpTimeoutCapability
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -46,6 +47,40 @@ class PluginHttpClientResilienceTest {
         engine = engine,
     )
 
+    @Test
+    fun translationTransportKeepsLongSocketTimeoutForGetAndPost() = runTest {
+        val socketTimeouts = mutableListOf<Long?>()
+        val engine = MockEngine { request ->
+            socketTimeouts += request.getCapabilityOrNull(HttpTimeoutCapability)?.socketTimeoutMillis
+            respond("ok")
+        }
+        val http = PluginHttpClient(
+            metadata = metadata,
+            systemInfo = FakeSystemInfo(),
+            cookieStore = FakeCookieStore(),
+            logger = RecordingLogger(),
+            engine = engine,
+            socketTimeoutMs = Long.MAX_VALUE,
+            enableTransportRetryLadder = false,
+            defaultDeadlineMs = null,
+        )
+        http.get("translation", "https://example.com/x")
+        http.post("translation", "https://example.com/x", "body", contentType = "text/plain")
+        assertEquals(listOf<Long?>(Long.MAX_VALUE, Long.MAX_VALUE), socketTimeouts)
+    }
+
+    @Test
+    fun pluginTransportKeepsExistingSocketTimeouts() = runTest {
+        val socketTimeouts = mutableListOf<Long?>()
+        val engine = MockEngine { request ->
+            socketTimeouts += request.getCapabilityOrNull(HttpTimeoutCapability)?.socketTimeoutMillis
+            respond("ok")
+        }
+        val http = client(engine)
+        http.get("demo", "https://example.com/x")
+        http.post("demo", "https://example.com/x", "body", contentType = "text/plain")
+        assertEquals(listOf<Long?>(3_000L, 10_000L), socketTimeouts)
+    }
     // A dropped connection is transient and must be retried. Before
     // HttpRequestRetry was installed this escaped to the caller on attempt 1.
     @Test

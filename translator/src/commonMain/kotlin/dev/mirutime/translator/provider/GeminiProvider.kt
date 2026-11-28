@@ -15,7 +15,6 @@ import dev.mirutime.translator.internal.TranslationProvider
 import dev.mirutime.translator.internal.boundedMap
 import dev.mirutime.translator.internal.chunkUnitGroups
 import dev.mirutime.translator.internal.jsonInput
-import dev.mirutime.translator.internal.llmMaxChars
 import dev.mirutime.translator.internal.parseTranslations
 import dev.mirutime.translator.internal.renderPrompt
 import dev.mirutime.translator.internal.splitToBudget
@@ -54,25 +53,49 @@ internal class GeminiProvider(
 
     override suspend fun translate(request: ProviderRequest): ProviderResult {
         val prompt = renderPrompt(request.prompt, request.source, request.target)
-        val maxChars = llmMaxChars(
-            configured = maxCharsPerRequest,
-            maxOutputTokens = maxOutputTokens,
-            defaultMaxOutputTokens = DEFAULT_MAX_OUTPUT,
-            target = request.target,
-        )
-        val plan = splitToBudget(request.units, maxChars, id)
-        val groups = chunkUnitGroups(plan.units, maxChars, overheadPerUnit = LLM_UNIT_OVERHEAD)
+        val maxChars = maxCharsPerRequest?.takeIf { it > 0 }
+        val plan = maxChars?.let { splitToBudget(request.units, it, id) }
+        val units = plan?.units ?: request.units
+        val groups = if (maxChars != null) {
+            chunkUnitGroups(units, maxChars, overheadPerUnit = LLM_UNIT_OVERHEAD)
+        } else if (units.isEmpty()) emptyList() else listOf(units)
         val results = if (concurrency == 1) {
-            groups.map { group -> translateGroup(group, prompt) }
+            groups.map { group -> translateWithFallback(group, prompt, 0) }
         } else {
-            boundedMap(groups, concurrency) { group -> translateGroup(group, prompt) }
+            boundedMap(groups, concurrency) { group -> translateWithFallback(group, prompt, 0) }
         }
         val translations = linkedMapOf<String, String>()
         for (parsed in results) {
             translations.putAll(parsed)
         }
 
-        return ProviderResult(plan.restore(translations), model)
+        return ProviderResult(plan?.restore(translations) ?: translations, model)
+    }
+
+    private suspend fun translateWithFallback(
+        group: List<TranslationUnit>,
+        prompt: String,
+        depth: Int,
+    ): Map<String, String> {
+        try {
+            return translateGroup(group, prompt)
+        } catch (failure: TranslationFailure) {
+            if (failure.error !is TranslationError.Truncated || depth >= MAX_SPLIT_DEPTH) throw failure
+            if (group.size > 1) {
+                val middle = group.size / 2
+                return translateWithFallback(group.subList(0, middle), prompt, depth + 1) +
+                    translateWithFallback(group.subList(middle, group.size), prompt, depth + 1)
+            }
+            val unit = group.single()
+            if (unit.text.length <= 1) throw failure
+            val plan = splitToBudget(group, (unit.text.length / 2).coerceAtLeast(1), id)
+            if (plan.units.size <= 1) throw failure
+            val parts = linkedMapOf<String, String>()
+            for (part in plan.units) {
+                parts.putAll(translateWithFallback(listOf(part), prompt, depth + 1))
+            }
+            return plan.restore(parts)
+        }
     }
 
     private suspend fun translateGroup(
@@ -92,6 +115,7 @@ internal class GeminiProvider(
         parse = { response ->
             parseTranslations(parseGemini(response.bodyAsText(), group.size), group, id)
         },
+        retryTruncated = false,
     )
 
     private fun body(prompt: String, input: String): String = buildJsonObject {
@@ -169,6 +193,7 @@ internal class GeminiProvider(
     }
 
     private companion object {
+        const val MAX_SPLIT_DEPTH = 12
         const val BASE_URL = "https://generativelanguage.googleapis.com"
         const val DEFAULT_MODEL = "gemini-2.5-flash-lite"
         const val DEFAULT_MAX_OUTPUT = 65_536
