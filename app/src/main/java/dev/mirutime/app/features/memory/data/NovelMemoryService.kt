@@ -27,11 +27,17 @@ import dev.mirutime.translator.director.ActivePromptContextBuilder
 import dev.mirutime.translator.director.ActiveWorldNoteBrief
 import dev.mirutime.translator.director.AudioDirectorJson
 import dev.mirutime.translator.director.DialogueCandidateTagger
+import dev.mirutime.translator.director.DirectorConfidence
 import dev.mirutime.translator.director.DirectorDialogueAssignment
 import dev.mirutime.translator.director.DirectorInputBlock
 import dev.mirutime.translator.director.DirectorMemoryDelta
 import dev.mirutime.translator.director.DirectorSceneSegment
 import dev.mirutime.translator.director.PreviousSceneBrief
+import dev.mirutime.feature.tts.TtsChapterVoicePlan
+import dev.mirutime.feature.tts.TtsDialogueSpan
+import dev.mirutime.feature.tts.TtsVoice
+import dev.mirutime.feature.tts.eligibleCharacterVoices
+import dev.mirutime.feature.tts.resolveCharacterVoiceId
 import java.security.MessageDigest
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -122,11 +128,17 @@ class NovelMemoryService(
     private val _enabledBooks = MutableStateFlow(loadEnabledSet())
     val enabledBooks: StateFlow<Set<String>> = _enabledBooks.asStateFlow()
 
+    private val _voiceDisabledBooks = MutableStateFlow(loadVoiceDisabledSet())
+    val voiceDisabledBooks: StateFlow<Set<String>> = _voiceDisabledBooks.asStateFlow()
+
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
 
     private fun loadEnabledSet(): Set<String> =
         prefs.getStringSet(KEY_ENABLED_BOOKS, emptySet())?.toSet().orEmpty()
+
+    private fun loadVoiceDisabledSet(): Set<String> =
+        prefs.getStringSet(KEY_VOICE_DISABLED_BOOKS, emptySet())?.toSet().orEmpty()
 
     fun isAutoMemoryEnabled(bookUrl: String): Boolean =
         bookUrl.isNotBlank() && bookUrl in _enabledBooks.value
@@ -136,6 +148,20 @@ class NovelMemoryService(
         _enabledBooks.update { current ->
             val next = if (enabled) current + bookUrl else current - bookUrl
             prefs.edit().putStringSet(KEY_ENABLED_BOOKS, next).apply()
+            next
+        }
+        _revision.update { it + 1 }
+    }
+
+    /** Character Voice TTS is ON by default unless the user explicitly disables it for [bookUrl]. */
+    fun isCharacterVoiceEnabled(bookUrl: String): Boolean =
+        bookUrl.isNotBlank() && bookUrl !in _voiceDisabledBooks.value
+
+    fun setCharacterVoiceEnabled(bookUrl: String, enabled: Boolean) {
+        if (bookUrl.isBlank()) return
+        _voiceDisabledBooks.update { current ->
+            val next = if (enabled) current - bookUrl else current + bookUrl
+            prefs.edit().putStringSet(KEY_VOICE_DISABLED_BOOKS, next).apply()
             next
         }
         _revision.update { it + 1 }
@@ -429,6 +455,139 @@ class NovelMemoryService(
             bumpRevision()
         }
 
+    suspend fun saveCharacterVoice(
+        bookId: Long,
+        characterId: String,
+        userVoiceId: String?,
+        voiceDisabled: Boolean,
+    ) = withContext(Dispatchers.IO) {
+        val current = repository.novelCharacter(bookId, characterId) ?: return@withContext
+        repository.saveNovelCharacter(
+            current.copy(
+                userVoiceId = userVoiceId?.trim()?.takeIf { it.isNotEmpty() },
+                voiceDisabled = voiceDisabled,
+                lockedByUser = true,
+                updatedAt = now(),
+            ),
+        )
+        bumpRevision()
+    }
+
+    /**
+     * Builds the exact character-offset dialogue voice map for [document] from
+     * saved `chapter_audio_scripts` + global `novel_characters`.
+     * - Inner thoughts (`THOUGHT`), skill names (`NON_DIALOGUE`), and low-confidence
+     *   guesses stay on the Narrator voice (`null`).
+     * - Spoken dialogue (`SPOKEN`) resolves through the book's global character table.
+     */
+    suspend fun buildChapterVoicePlan(
+        bookUrl: String,
+        document: ReaderDocument,
+        translations: Map<Int, String>?,
+        translated: Boolean,
+        narratorVoiceId: String?,
+        engineId: String?,
+        installedVoices: List<TtsVoice>,
+        localeLanguage: String,
+    ): TtsChapterVoicePlan = withContext(Dispatchers.IO) {
+        if (document.chapterUrl.isBlank() || !isCharacterVoiceEnabled(bookUrl)) {
+            return@withContext TtsChapterVoicePlan(document.chapterUrl)
+        }
+        val book = repository.book(bookUrl)
+            ?: return@withContext TtsChapterVoicePlan(document.chapterUrl)
+        val chapters = repository.chapters(book.bookId)
+        val chapter = chapters.firstOrNull { it.url == document.chapterUrl }
+            ?: chapters.firstOrNull { it.idx == document.chapterIndex }
+            ?: return@withContext TtsChapterVoicePlan(document.chapterUrl)
+        val script = repository.chapterAudioScript(chapter.chapterId)
+            ?: return@withContext TtsChapterVoicePlan(document.chapterUrl)
+        val dialogues = AudioDirectorJson.decodeDialogues(script.dialoguesJson)
+        dev.mirutime.core.log.MiruLog.d("memory", "event=voice_plan_input chapter=${document.chapterIndex} url=${document.chapterUrl} dialogues=${dialogues.size} scriptUpdated=${script.updatedAt}")
+        if (dialogues.isEmpty()) {
+            return@withContext TtsChapterVoicePlan(document.chapterUrl)
+        }
+
+        val inputBlocks = extractDirectorBlocks(
+            document = document,
+            translations = if (translated) translations else null,
+        )
+        if (inputBlocks.isEmpty()) {
+            return@withContext TtsChapterVoicePlan(document.chapterUrl)
+        }
+        val tagged = DialogueCandidateTagger.tagBlocks(inputBlocks)
+        if (tagged.candidates.isEmpty()) {
+            return@withContext TtsChapterVoicePlan(document.chapterUrl)
+        }
+
+        val characters = repository.novelCharacters(book.bookId, includeMerged = false)
+        val byId = characters.associateBy { it.characterId }
+        val byNormalized = characters.associateBy { NovelMemoryMergeGuard.normalizeKey(it.canonicalName) }
+        val eligible = eligibleCharacterVoices(installedVoices, engineId, localeLanguage)
+        val installedIds = installedVoices.mapTo(HashSet()) { it.id }
+        val dialogueByQuoteId = dialogues.associateBy { it.q }
+
+        val spansByBlock = LinkedHashMap<Int, MutableList<TtsDialogueSpan>>()
+        for (cand in tagged.candidates) {
+            val dg = dialogueByQuoteId[cand.quoteId] ?: continue
+            if (dg.confidence == DirectorConfidence.LOW) continue
+            val rawSpeaker = dg.speaker.trim()
+            if (rawSpeaker.isEmpty() || rawSpeaker.equals("narrator", ignoreCase = true)) continue
+
+            val matchedChar = byId[rawSpeaker]
+                ?: byId[NovelMemoryMergeGuard.normalizeKey(rawSpeaker)]
+                ?: byNormalized[NovelMemoryMergeGuard.normalizeKey(rawSpeaker)]
+
+            val resolvedVoiceId = if (matchedChar != null) {
+                resolveCharacterVoiceId(
+                    characterId = matchedChar.characterId,
+                    gender = matchedChar.gender,
+                    voiceProfile = matchedChar.voiceProfile,
+                    userVoiceId = matchedChar.userVoiceId,
+                    voiceDisabled = matchedChar.voiceDisabled,
+                    narratorVoiceId = narratorVoiceId,
+                    eligibleVoices = eligible,
+                    allInstalledVoiceIds = installedIds,
+                )
+            } else if (NovelMemoryMergeGuard.isEphemeralSpeaker(rawSpeaker)) {
+                val archetype = rawSpeaker.substringAfter(':').lowercase()
+                val ephemGender = when {
+                    archetype.startsWith("female") -> "FEMALE"
+                    archetype.startsWith("male") || archetype == "elder" -> "MALE"
+                    else -> "UNKNOWN"
+                }
+                resolveCharacterVoiceId(
+                    characterId = rawSpeaker,
+                    gender = ephemGender,
+                    voiceProfile = archetype,
+                    userVoiceId = null,
+                    voiceDisabled = false,
+                    narratorVoiceId = narratorVoiceId,
+                    eligibleVoices = eligible,
+                    allInstalledVoiceIds = installedIds,
+                )
+            } else {
+                null
+            }
+
+            if (!resolvedVoiceId.isNullOrBlank()) {
+                val speakerLabel = matchedChar?.canonicalName ?: formatCharacterDisplayName(rawSpeaker, characters)
+                spansByBlock.getOrPut(cand.blockIndex) { ArrayList() } += TtsDialogueSpan(
+                    startOffset = cand.startOffset,
+                    endOffset = cand.endOffset,
+                    voiceId = resolvedVoiceId,
+                    speakerKey = matchedChar?.characterId ?: rawSpeaker,
+                    speakerName = speakerLabel,
+                )
+            }
+        }
+        val plan = TtsChapterVoicePlan(
+            chapterUrl = document.chapterUrl,
+            spansByBlock = spansByBlock,
+        )
+        dev.mirutime.core.log.MiruLog.d("memory", "event=voice_plan_output chapter=${document.chapterIndex} candidates=${tagged.candidates.size} matched=${spansByBlock.values.sumOf { it.size }} voices=${spansByBlock.values.flatten().map { it.voiceId }.distinct().joinToString(",")}")
+        plan
+    }
+
     suspend fun mergeCharacters(bookId: Long, sourceId: String, targetId: String): Boolean =
         withContext(Dispatchers.IO) {
             val ok = repository.mergeNovelCharacters(bookId, sourceId, targetId, now())
@@ -491,6 +650,7 @@ class NovelMemoryService(
     companion object {
         private const val PREFS_NAME = "miru_novel_memory_prefs"
         private const val KEY_ENABLED_BOOKS = "enabled_books"
+        private const val KEY_VOICE_DISABLED_BOOKS = "voice_disabled_books"
 
         fun extractDirectorBlocks(
             document: ReaderDocument,

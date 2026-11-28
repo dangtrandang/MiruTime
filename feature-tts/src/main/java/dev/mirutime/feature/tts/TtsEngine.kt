@@ -34,6 +34,16 @@ interface TtsEngine {
     fun refreshEngines()
 
     fun speak(text: String, utteranceId: Int, flush: Boolean = false): Boolean
+    fun speak(
+        text: String,
+        utteranceId: Int,
+        flush: Boolean = false,
+        voiceIdOverride: String? = null,
+    ): Boolean = speak(text, utteranceId, flush)
+
+    /** Pre-warms up to 2 secondary TTS Pool slots so character lines switch in ~5-13ms. */
+    fun warmVoices(voiceIds: List<String>) = Unit
+
     fun preview(text: String): Boolean
     fun stop()
     fun setVoice(name: String?): Boolean
@@ -222,6 +232,27 @@ class AndroidTtsEngine(context: Context) : TtsEngine {
     @Volatile
     private var engineGeneration = 0
 
+    private var primaryVoiceName: String? = null
+    private var currentRate: Float = 1f
+    private var currentPitch: Float = 1f
+    private var poolAccessClock: Long = 0L
+
+    private class SecondaryPoolSlot(
+        val voiceId: String,
+        val generation: Int,
+        var lastUsedSeq: Long,
+    ) {
+        var tts: TextToSpeech? = null
+        var ready: Boolean = false
+        var failed: Boolean = false
+        val pendingSpeaks: ArrayDeque<() -> Unit> = ArrayDeque()
+    }
+
+    // Option B (3-instance TTS Pool): Slot 0 is primary `tts` (Narrator); up to
+    // 2 secondary slots hold fixed character voices so dialogue switches never
+    // call runtime setVoice/setPitch.
+    private val secondarySlots = ArrayList<SecondaryPoolSlot>(MAX_SECONDARY_SLOTS)
+
     private val progress = object : UtteranceProgressListener() {
         override fun onStart(utteranceId: String?) {
             logProgressThread("onStart", utteranceId)
@@ -258,6 +289,7 @@ class AndroidTtsEngine(context: Context) : TtsEngine {
     private fun initEngine(enginePackage: String?) {
         val generation = ++engineGeneration
         ready = false
+        shutdownSecondaryPool()
         tts?.stop()
         tts?.shutdown()
         engineId = enginePackage
@@ -278,18 +310,158 @@ class AndroidTtsEngine(context: Context) : TtsEngine {
         )
     }
 
-    override fun speak(text: String, utteranceId: Int, flush: Boolean): Boolean {
+    private fun stopSecondaryPool() {
+        secondarySlots.forEach { slot ->
+            slot.pendingSpeaks.clear()
+            slot.tts?.stop()
+        }
+    }
+
+    private fun shutdownSecondaryPool() {
+        secondarySlots.forEach { slot ->
+            slot.pendingSpeaks.clear()
+            slot.tts?.stop()
+            slot.tts?.shutdown()
+            slot.tts = null
+        }
+        secondarySlots.clear()
+    }
+
+    private fun ensureSecondarySlot(targetVoiceId: String): SecondaryPoolSlot {
+        secondarySlots.firstOrNull { it.voiceId == targetVoiceId && !it.failed }?.let { existing ->
+            existing.lastUsedSeq = ++poolAccessClock
+            return existing
+        }
+        secondarySlots.removeAll { it.failed }
+        if (secondarySlots.size >= MAX_SECONDARY_SLOTS) {
+            val victim = secondarySlots.minByOrNull { it.lastUsedSeq }
+            if (victim != null) {
+                victim.pendingSpeaks.clear()
+                victim.tts?.stop()
+                victim.tts?.shutdown()
+                secondarySlots.remove(victim)
+            }
+        }
+        val gen = engineGeneration
+        val slot = SecondaryPoolSlot(
+            voiceId = targetVoiceId,
+            generation = gen,
+            lastUsedSeq = ++poolAccessClock,
+        )
+        secondarySlots += slot
+        val activePkg = engineId
+        val holder = arrayOfNulls<TextToSpeech>(1)
+        val instance = TextToSpeech(
+            appContext,
+            { status ->
+                mainHandler.post {
+                    if (gen != engineGeneration || slot !in secondarySlots) {
+                        holder[0]?.shutdown()
+                        return@post
+                    }
+                    val engine = holder[0]
+                    val voiceObj = if (status == TextToSpeech.SUCCESS) {
+                        engine?.voices?.firstOrNull { it.name == targetVoiceId && !it.isNetworkConnectionRequired }
+                            ?: engine?.voices?.firstOrNull { it.name == targetVoiceId }
+                    } else {
+                        null
+                    }
+                    if (engine != null && voiceObj != null && engine.setVoice(voiceObj) == TextToSpeech.SUCCESS) {
+                        engine.setSpeechRate(currentRate)
+                        engine.setPitch(currentPitch)
+                        engine.setOnUtteranceProgressListener(progress)
+                        slot.ready = true
+                        val pending = slot.pendingSpeaks.toList()
+                        slot.pendingSpeaks.clear()
+                        pending.forEach { it.invoke() }
+                    } else {
+                        slot.failed = true
+                        val fallback = slot.pendingSpeaks.toList()
+                        slot.pendingSpeaks.clear()
+                        engine?.shutdown()
+                        slot.tts = null
+                        secondarySlots.remove(slot)
+                        fallback.forEach { it.invoke() }
+                    }
+                }
+            },
+            activePkg,
+        )
+        holder[0] = instance
+        slot.tts = instance
+        return slot
+    }
+
+    override fun warmVoices(voiceIds: List<String>) {
+        if (!ready) return
+        val primary = primaryVoiceName ?: tts?.voice?.name ?: tts?.defaultVoice?.name
+        voiceIds.asSequence()
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && it != primary }
+            .distinct()
+            .take(MAX_SECONDARY_SLOTS)
+            .forEach { ensureSecondarySlot(it) }
+    }
+
+    override fun speak(text: String, utteranceId: Int, flush: Boolean): Boolean =
+        speak(text, utteranceId, flush, voiceIdOverride = null)
+
+    override fun speak(
+        text: String,
+        utteranceId: Int,
+        flush: Boolean,
+        voiceIdOverride: String?,
+    ): Boolean {
         val queueMode = if (flush) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+        val primary = primaryVoiceName ?: tts?.voice?.name ?: tts?.defaultVoice?.name
+        val targetVoice = voiceIdOverride?.trim()?.takeIf { it.isNotEmpty() && it != primary }
+        MiruLog.d("tts", "event=tts_speak_request utterance=$utteranceId flush=$flush override=${voiceIdOverride ?: "-"} target=${targetVoice ?: "primary"} ready=$ready secondary=${secondarySlots.joinToString(",") { "${it.voiceId}:${it.ready}" }}")
+        if (targetVoice == null) {
+            if (flush) stopSecondaryPool()
+            return tts?.speak(text, queueMode, Bundle(), utteranceId.toString()) ==
+                TextToSpeech.SUCCESS
+        }
+
+        if (flush) {
+            tts?.stop()
+            secondarySlots.forEach { other ->
+                if (other.voiceId != targetVoice) {
+                    other.pendingSpeaks.clear()
+                    other.tts?.stop()
+                }
+            }
+        }
+        val slot = ensureSecondarySlot(targetVoice)
+        if (slot.ready) {
+            val ok = slot.tts?.speak(text, queueMode, Bundle(), utteranceId.toString()) ==
+                TextToSpeech.SUCCESS
+            MiruLog.d("tts", "event=tts_secondary_speak utterance=$utteranceId voice=${slot.voiceId} ok=$ok queue=$queueMode")
+            if (ok) return true
+        }
+        if (!slot.failed) {
+            slot.pendingSpeaks.addLast {
+                if (slot.ready && slot.tts != null) {
+                    val result = slot.tts?.speak(text, queueMode, Bundle(), utteranceId.toString())
+                    MiruLog.d("tts", "event=tts_secondary_pending utterance=$utteranceId voice=${slot.voiceId} result=$result")
+                } else {
+                    tts?.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), utteranceId.toString())
+                }
+            }
+            return true
+        }
         return tts?.speak(text, queueMode, Bundle(), utteranceId.toString()) ==
             TextToSpeech.SUCCESS
     }
 
     // QUEUE_FLUSH: a test utterance must be heard now, not after the book queue.
-    override fun preview(text: String): Boolean =
-        tts?.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), PREVIEW_UTTERANCE) ==
+    override fun preview(text: String): Boolean {
+        stopSecondaryPool()
+        return tts?.speak(text, TextToSpeech.QUEUE_FLUSH, Bundle(), PREVIEW_UTTERANCE) ==
             TextToSpeech.SUCCESS
+    }
 
     override fun stop() {
+        stopSecondaryPool()
         tts?.stop()
     }
 
@@ -300,15 +472,23 @@ class AndroidTtsEngine(context: Context) : TtsEngine {
         } else {
             engine.voices?.firstOrNull { it.name == name }
         } ?: return false
-        return engine.setVoice(voice) == TextToSpeech.SUCCESS
+        val ok = engine.setVoice(voice) == TextToSpeech.SUCCESS
+        if (ok) {
+            primaryVoiceName = voice.name
+        }
+        return ok
     }
 
     override fun setRate(rate: Float) {
+        currentRate = rate
         tts?.setSpeechRate(rate)
+        secondarySlots.forEach { if (it.ready) it.tts?.setSpeechRate(rate) }
     }
 
     override fun setPitch(pitch: Float) {
+        currentPitch = pitch
         tts?.setPitch(pitch)
+        secondarySlots.forEach { if (it.ready) it.tts?.setPitch(pitch) }
     }
 
     override fun selectEngine(engineId: String): Boolean {
@@ -324,6 +504,7 @@ class AndroidTtsEngine(context: Context) : TtsEngine {
 
     override fun shutdown() {
         engineGeneration += 1
+        shutdownSecondaryPool()
         tts?.stop()
         tts?.shutdown()
         tts = null
@@ -336,6 +517,7 @@ class AndroidTtsEngine(context: Context) : TtsEngine {
 
     private companion object {
         const val PREVIEW_UTTERANCE = "tts-preview"
+        const val MAX_SECONDARY_SLOTS = 2
     }
 }
 
