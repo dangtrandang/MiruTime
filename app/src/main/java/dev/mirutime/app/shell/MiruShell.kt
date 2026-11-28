@@ -117,6 +117,8 @@ import dev.mirutime.app.features.network.cf.CfSolveActivity
 import dev.mirutime.app.features.reader.ui.AppReaderTranslationPanel
 import dev.mirutime.feature.reader.ReaderOpenResolver
 import dev.mirutime.feature.reader.api.ReaderScreen
+import dev.mirutime.feature.tts.TtsLanguage
+import dev.mirutime.feature.tts.voiceForSession
 import dev.mirutime.app.features.settings.backup.BackupOperationKind
 import dev.mirutime.app.features.settings.backup.BackupOperationMonitor
 import dev.mirutime.app.features.settings.ui.AboutSettingsScreen
@@ -383,6 +385,41 @@ fun MiruShell(
         invalidateCatalogSessions()
         dataRevision++
         MiruLog.event("nav", "data-revision", "rev" to dataRevision, "reason" to "library")
+    }
+    LaunchedEffect(readerGraph) {
+        val app = context.applicationContext as dev.mirutime.app.MiruApp
+        readerGraph.onPrepareHandoffChapter = { handoffBookUrl, doc, trans, lang ->
+            val target = dev.mirutime.app.features.translation.data.activeTranslationMode(handoffBookUrl)
+                ?.target?.takeIf { it.isNotBlank() }
+                ?: dev.mirutime.app.features.settings.data.AppSettings.globalTarget
+            val isTranslated = lang == TtsLanguage.Translation
+            val characterVoiceEnabled = app.novelMemoryService.isCharacterVoiceEnabled(handoffBookUrl)
+            if (app.novelMemoryService.isAutoMemoryEnabled(handoffBookUrl) || characterVoiceEnabled) {
+                app.novelMemoryService.analyzeChapter(
+                    bookUrl = handoffBookUrl,
+                    chapterIndex = doc.chapterIndex,
+                    chapterUrl = doc.chapterUrl,
+                    document = doc,
+                    translations = if (isTranslated) trans else null,
+                    targetLanguage = target,
+                    force = false,
+                )
+            }
+            val ttsSettings = readerGraph.tts.settings.value
+            val caps = readerGraph.tts.capabilities.value
+            val narrator = ttsSettings.voiceForSession(translated = isTranslated)
+            val plan = app.novelMemoryService.buildChapterVoicePlan(
+                bookUrl = handoffBookUrl,
+                document = doc,
+                translations = trans,
+                translated = isTranslated,
+                narratorVoiceId = narrator.voiceId,
+                engineId = narrator.engineId ?: caps.currentEngineId,
+                installedVoices = caps.voices,
+                localeLanguage = target,
+            )
+            readerGraph.tts.setChapterVoicePlan(plan)
+        }
     }
     LaunchedEffect(Unit) {
         var handledRestoreAt = 0L
@@ -1062,6 +1099,8 @@ fun MiruShell(
                 ),
             ) { entry ->
                 val bookUrl = entry.arguments?.getString("bookUrl")?.let(Uri::decode).orEmpty()
+                val shellApp = context.applicationContext as dev.mirutime.app.MiruApp
+                val memoryRev by shellApp.novelMemoryService.revision.collectAsState()
                 // rememberSaveable survives process death: on re-entry the flag
                 // is already true, so the reader restores its saved anchor
                 // instead of the chapter the route was first opened on.
@@ -1116,7 +1155,6 @@ fun MiruShell(
                     },
                     playSummary = { text -> readerGraph.tts.playSummary(text) },
                     memorySheet = { args ->
-                        val app = context.applicationContext as dev.mirutime.app.MiruApp
                         val target = dev.mirutime.app.features.translation.data.activeTranslationMode(bookUrl)
                             ?.target?.takeIf { it.isNotBlank() }
                             ?: dev.mirutime.app.features.settings.data.AppSettings.globalTarget
@@ -1124,19 +1162,19 @@ fun MiruShell(
                             bookUrl = bookUrl,
                             args = args,
                             targetLanguage = target,
-                            service = app.novelMemoryService,
+                            service = shellApp.novelMemoryService,
+                            tts = readerGraph.tts,
                             onOpenFullMemory = {
                                 navController.navigate("memory?novel=${Uri.encode(bookUrl)}")
                             },
                         )
                     },
                     autoAnalyzeChapter = { doc, trans ->
-                        val app = context.applicationContext as dev.mirutime.app.MiruApp
-                        if (app.novelMemoryService.isAutoMemoryEnabled(bookUrl)) {
+                        if (shellApp.novelMemoryService.isAutoMemoryEnabled(bookUrl)) {
                             val target = dev.mirutime.app.features.translation.data.activeTranslationMode(bookUrl)
                                 ?.target?.takeIf { it.isNotBlank() }
                                 ?: dev.mirutime.app.features.settings.data.AppSettings.globalTarget
-                            app.novelMemoryService.analyzeChapter(
+                            shellApp.novelMemoryService.analyzeChapter(
                                 bookUrl = bookUrl,
                                 chapterIndex = doc.chapterIndex,
                                 chapterUrl = doc.chapterUrl,
@@ -1145,6 +1183,28 @@ fun MiruShell(
                                 targetLanguage = target,
                                 force = false,
                             )
+                        }
+                    },
+                    syncChapterVoicePlan = remember(bookUrl, memoryRev) {
+                        { doc, trans, lang ->
+                            val target = dev.mirutime.app.features.translation.data.activeTranslationMode(bookUrl)
+                                ?.target?.takeIf { it.isNotBlank() }
+                                ?: dev.mirutime.app.features.settings.data.AppSettings.globalTarget
+                            val isTranslated = lang == TtsLanguage.Translation
+                            val ttsSettings = readerGraph.tts.settings.value
+                            val caps = readerGraph.tts.capabilities.value
+                            val narrator = ttsSettings.voiceForSession(translated = isTranslated)
+                            val plan = shellApp.novelMemoryService.buildChapterVoicePlan(
+                                bookUrl = bookUrl,
+                                document = doc,
+                                translations = trans,
+                                translated = isTranslated,
+                                narratorVoiceId = narrator.voiceId,
+                                engineId = narrator.engineId ?: caps.currentEngineId,
+                                installedVoices = caps.voices,
+                                localeLanguage = target,
+                            )
+                            readerGraph.tts.setChapterVoicePlan(plan)
                         }
                     },
                     translationPanel = { url, dismiss ->
@@ -1166,10 +1226,15 @@ fun MiruShell(
                     ?.takeIf { it.isNotBlank() }
                     ?.let(Uri::decode)
                     .orEmpty()
+                val target = dev.mirutime.app.features.translation.data.activeTranslationMode(novelUrl)
+                    ?.target?.takeIf { it.isNotBlank() }
+                    ?: dev.mirutime.app.features.settings.data.AppSettings.globalTarget
                 dev.mirutime.app.features.memory.ui.NovelMemoryScreen(
                     bookUrl = novelUrl,
                     contentPadding = padding,
                     service = app.novelMemoryService,
+                    tts = readerGraph.tts,
+                    targetLanguage = target,
                 )
             }
             composable("updates") {

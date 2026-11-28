@@ -150,6 +150,7 @@ fun ReaderScreen(
     playSummary: ((String) -> Unit)? = null,
     memorySheet: (@Composable (ReaderMemorySheetArgs) -> Unit)? = null,
     autoAnalyzeChapter: (suspend (document: ReaderDocument, translations: Map<Int, String>?) -> Unit)? = null,
+    syncChapterVoicePlan: (suspend (document: ReaderDocument, translations: Map<Int, String>?, language: TtsLanguage) -> Unit)? = null,
 ) {
     val store: ReaderSessionStore = graph.session
     val state by store.state.collectAsState()
@@ -638,6 +639,33 @@ fun ReaderScreen(
         activeDocument?.chapterUrl,
         activeDocument?.revision,
         activeTranslationStatusForMemory,
+        ttsSettings.voiceId,
+        ttsSettings.translatedVoiceId,
+        ttsSettings.engineId,
+        ttsSettings.translatedEngineId,
+        ttsCapabilities.voices.size,
+        graph.settings.parallelEnabled,
+        graph.settings.parallelOrder,
+        syncChapterVoicePlan,
+    ) {
+        val doc = activeDocument ?: return@LaunchedEffect
+        val syncer = syncChapterVoicePlan ?: return@LaunchedEffect
+        if (isManga) return@LaunchedEffect
+        val source = ttsSource(doc)
+        try {
+            dev.mirutime.core.log.MiruLog.d("memory", "event=voice_plan_sync_start chapter=${doc.chapterIndex} url=${doc.chapterUrl} language=${source.language}")
+            syncer(doc, source.translations, source.language)
+            dev.mirutime.core.log.MiruLog.d("memory", "event=voice_plan_sync_done chapter=${doc.chapterIndex} url=${doc.chapterUrl}")
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            dev.mirutime.core.log.MiruLog.e("memory", "event=voice_plan_sync_error chapter=${doc.chapterIndex} error=${error::class.simpleName}:${error.message}")
+        }
+    }
+    LaunchedEffect(
+        activeDocument?.chapterUrl,
+        activeDocument?.revision,
+        activeTranslationStatusForMemory,
         mode != null,
         autoAnalyzeChapter != null,
     ) {
@@ -650,6 +678,8 @@ fun ReaderScreen(
         delay(2_000L)
         try {
             analyzer(doc, if (doc.translationOnly) null else entry?.translations)
+            val source = ttsSource(doc)
+            syncChapterVoicePlan?.invoke(doc, source.translations, source.language)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (_: Exception) {
