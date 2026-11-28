@@ -53,7 +53,6 @@ data class TtsState(
     val estimatedTotalSeconds: Int = 0,
     val estimatedRemainingSeconds: Int = 0,
     val message: String? = null,
-    val speakerName: String? = null,
 )
 
 /**
@@ -70,7 +69,6 @@ class TtsController(
     /** Monotonic clock; tests inject the virtual scheduler time. */
     private val now: () -> Long = { SystemClock.elapsedRealtime() },
     private val voicePreviewer: TtsVoicePreviewer = NoopTtsVoicePreviewer,
-    private val speakerSwitchPauseMs: Long = DEFAULT_SPEAKER_SWITCH_PAUSE_MS,
 ) : TtsHandoffSource {
     private val _state = MutableStateFlow(TtsState())
     override val state: StateFlow<TtsState> = _state.asStateFlow()
@@ -212,8 +210,6 @@ class TtsController(
     private val utteranceChunks = java.util.concurrent.ConcurrentHashMap<Int, Int>()
     private var nextUtteranceId = 0
     private var queuedUpTo = -1
-    private var speakerSwitchJob: Job? = null
-    private val chapterVoicePlans = java.util.concurrent.ConcurrentHashMap<String, TtsChapterVoicePlan>()
     private var bookUrl = ""
     private var chapterIndex = 0
     private var voiceId: String? = _settings.value.voiceId
@@ -326,12 +322,7 @@ class TtsController(
         handoffTimeout = null
         _lastStoppedSession = null
         val spoken = sessionTranslations(language, translations)
-        val next = TtsChunker.chunks(
-            document = document,
-            translations = spoken,
-            translationOnly = language == TtsLanguage.Translation,
-            dialogueSpansByBlock = dialogueSpansFor(document.chapterUrl),
-        )
+        val next = TtsChunker.chunks(document, spoken, translationOnly = language == TtsLanguage.Translation)
         if (next.isEmpty()) {
             setState(TtsState(status = TtsStatus.Failed, message = "Nothing to read"))
             return
@@ -411,12 +402,7 @@ class TtsController(
             return
         }
         val spoken = sessionTranslations(language, translations)
-        val next = TtsChunker.chunks(
-            document = document,
-            translations = spoken,
-            translationOnly = language == TtsLanguage.Translation,
-            dialogueSpansByBlock = dialogueSpansFor(document.chapterUrl),
-        )
+        val next = TtsChunker.chunks(document, spoken, translationOnly = language == TtsLanguage.Translation)
         if (next.isEmpty()) {
             setState(TtsState(status = TtsStatus.Failed, message = "Nothing to read"))
             return
@@ -462,12 +448,7 @@ class TtsController(
         if (document.chapterUrl != session.chapterUrl) return false
         if (document.chapterIndex != session.chapterIndex) return false
         val spoken = sessionTranslations(language, translations)
-        val next = TtsChunker.chunks(
-            document = document,
-            translations = spoken,
-            translationOnly = language == TtsLanguage.Translation,
-            dialogueSpansByBlock = dialogueSpansFor(document.chapterUrl),
-        )
+        val next = TtsChunker.chunks(document, spoken, translationOnly = language == TtsLanguage.Translation)
         val cursor = resolveTtsCursor(next, session) ?: return false
         stopInternal(keepStatus = true)
         pending = null
@@ -837,62 +818,6 @@ class TtsController(
         }
     }
 
-    /**
-     * Publishes or updates the character-voice dialogue map for a chapter.
-     * When that chapter is already loaded in an active or paused session, its
-     * chunks are rebuilt around the live cursor so newly analyzed chapters or
-     * voice changes apply without restarting from the top.
-     */
-    fun setChapterVoicePlan(plan: TtsChapterVoicePlan) {
-        if (plan.chapterUrl.isBlank()) return
-        val previous = chapterVoicePlans.put(plan.chapterUrl, plan)
-        if (previous == plan) return
-        if (chapterVoicePlans.size > 12) {
-            val keep = sessionDocument?.chapterUrl
-            chapterVoicePlans.keys.firstOrNull { it != plan.chapterUrl && it != keep }
-                ?.let(chapterVoicePlans::remove)
-        }
-        val doc = sessionDocument ?: return
-        if (summaryPlayback || doc.chapterUrl != plan.chapterUrl || chunks.isEmpty()) return
-        val liveChunk = chunks.getOrNull(current) ?: return
-        val liveOffset = _state.value.rangeStart.takeIf { it >= liveChunk.startOffset }
-            ?: liveChunk.startOffset
-        val next = TtsChunker.chunks(
-            document = doc,
-            translations = sessionSpoken,
-            translationOnly = sessionTranslated,
-            dialogueSpansByBlock = plan.spansByBlock,
-        )
-        if (next.isEmpty() || next == chunks) return
-        val newCursor = ttsStartIndex(next, liveChunk.blockId.index, liveOffset)
-        chunks = next
-        rebuildChunkCharStats()
-        current = newCursor
-        if (active && ready && _state.value.status == TtsStatus.Playing) {
-            speakFrom(newCursor)
-        } else if (_state.value.status == TtsStatus.Paused) {
-            setState(chunkState(newCursor, TtsStatus.Paused))
-        }
-    }
-
-    private fun dialogueSpansFor(chapterUrl: String): Map<Int, List<TtsDialogueSpan>> =
-        chapterVoicePlans[chapterUrl]?.spansByBlock.orEmpty()
-
-    private fun warmUpcomingVoices(fromIndex: Int) {
-        if (chunks.isEmpty()) return
-        val upcoming = ArrayList<String>(2)
-        for (i in fromIndex..minOf(fromIndex + 24, chunks.lastIndex)) {
-            val v = chunks[i].voiceId ?: continue
-            if (v !in upcoming) {
-                upcoming += v
-                if (upcoming.size >= 2) break
-            }
-        }
-        if (upcoming.isNotEmpty()) {
-            engine.warmVoices(upcoming)
-        }
-    }
-
     private fun speakFrom(index: Int) {
         if (!ready || chunks.isEmpty()) return
         invalidateUtterances()
@@ -903,34 +828,20 @@ class TtsController(
         // cursor if speech never starts (engine race, process death).
         persist(wasPlaying = true, immediate = true, background = true)
         engine.stop()
-        warmUpcomingVoices(current)
         val end = minOf(current + LOOKAHEAD_CHUNKS - 1, chunks.lastIndex)
         enqueueRange(current, end, flushFirst = true)
     }
 
     private fun enqueueRange(startIndex: Int, endIndex: Int, flushFirst: Boolean): Boolean {
-        val anchorChunk = chunks.getOrNull(startIndex) ?: return false
-        val anchorVoice = anchorChunk.voiceId
-        val anchorSpeaker = anchorChunk.speakerKey
-        MiruLog.d("tts", "event=tts_enqueue_voice start=$startIndex voice=${anchorVoice ?: "primary"} speaker=${anchorSpeaker ?: "narrator"} text=${anchorChunk.text.take(36)}")
         MiruLog.d(
             "tts",
             "event=tts_enqueue start=$startIndex end=$endIndex flush=$flushFirst total=${chunks.size}",
         )
         for (i in startIndex..endIndex) {
-            val candidate = chunks[i]
-            // Never QUEUE_ADD across different TTS pool instances or speaker turns:
-            // separate TextToSpeech instances would speak simultaneously, and
-            // speaker transitions need a brief conversational breath pause onDone.
-            if (i > startIndex &&
-                (candidate.voiceId != anchorVoice || candidate.speakerKey != anchorSpeaker)
-            ) {
-                break
-            }
             val utteranceId = ++nextUtteranceId
             utteranceChunks[utteranceId] = i
             val flush = flushFirst && i == startIndex
-            if (!engine.speak(candidate.text, utteranceId, flush, candidate.voiceId)) {
+            if (!engine.speak(chunks[i].text, utteranceId, flush)) {
                 utteranceChunks.remove(utteranceId)
                 if (i == current) {
                     MiruLog.w("tts", "event=tts_speak_failed chunk=$i")
@@ -958,17 +869,11 @@ class TtsController(
 
     private fun topUpQueue(fromIndex: Int) {
         if (!active || !ready || chunks.isEmpty()) return
-        val currentChunk = chunks.getOrNull(fromIndex) ?: return
         val targetEnd = minOf(fromIndex + LOOKAHEAD_CHUNKS - 1, chunks.lastIndex)
         if (queuedUpTo < targetEnd) {
             val start = maxOf(fromIndex, queuedUpTo + 1)
             if (start <= targetEnd) {
-                val startChunk = chunks[start]
-                if (startChunk.voiceId == currentChunk.voiceId &&
-                    startChunk.speakerKey == currentChunk.speakerKey
-                ) {
-                    enqueueRange(start, targetEnd, flushFirst = false)
-                }
+                enqueueRange(start, targetEnd, flushFirst = false)
             }
         }
     }
@@ -1008,7 +913,6 @@ class TtsController(
             atEnd = index >= chunks.lastIndex,
             estimatedTotalSeconds = totalSeconds,
             estimatedRemainingSeconds = remainingSeconds,
-            speakerName = chunk.speakerName,
         )
     }
 
@@ -1050,8 +954,6 @@ class TtsController(
         if (spoken.isEmpty()) emptyMap() else spoken.toMap()
 
     private fun invalidateUtterances() {
-        speakerSwitchJob?.cancel()
-        speakerSwitchJob = null
         utteranceChunks.clear()
         queuedUpTo = -1
     }
@@ -1247,26 +1149,12 @@ class TtsController(
             if (index < chunks.lastIndex) {
                 val nextIndex = index + 1
                 if (queuedUpTo <= index) {
-                    val prevChunk = chunks[index]
-                    val nextChunk = chunks[nextIndex]
-                    val speakerChanged = prevChunk.voiceId != nextChunk.voiceId ||
-                        prevChunk.speakerKey != nextChunk.speakerKey
-                    MiruLog.d("tts", "event=tts_queue_reprime next=$nextIndex total=${chunks.size} switch=$speakerChanged")
+                    MiruLog.d("tts", "event=tts_queue_reprime next=$nextIndex total=${chunks.size}")
                     current = nextIndex
                     setState(chunkState(nextIndex, TtsStatus.Playing))
                     persist(wasPlaying = true, immediate = true, background = true)
-                    warmUpcomingVoices(nextIndex)
                     val end = minOf(nextIndex + LOOKAHEAD_CHUNKS - 1, chunks.lastIndex)
-                    if (speakerChanged && speakerSwitchPauseMs > 0L) {
-                        speakerSwitchJob?.cancel()
-                        speakerSwitchJob = scope.launch {
-                            delay(speakerSwitchPauseMs)
-                            if (!active || !ready || current != nextIndex) return@launch
-                            enqueueRange(nextIndex, end, flushFirst = true)
-                        }
-                    } else {
-                        enqueueRange(nextIndex, end, flushFirst = true)
-                    }
+                    enqueueRange(nextIndex, end, flushFirst = true)
                 } else {
                     if (nextIndex > current) {
                         current = nextIndex
@@ -1418,4 +1306,3 @@ internal fun ttsStartIndex(
 /** A chapter hand-off that never arrives must not hold Loading forever. */
 private const val HandoffTimeoutMs = 610_000L
 private const val LOOKAHEAD_CHUNKS = 4
-private const val DEFAULT_SPEAKER_SWITCH_PAUSE_MS = 160L
