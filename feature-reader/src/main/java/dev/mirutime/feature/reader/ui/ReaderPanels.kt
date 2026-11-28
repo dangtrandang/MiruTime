@@ -22,6 +22,7 @@ import dev.mirutime.feature.reader.ReaderMode
 import dev.mirutime.feature.reader.ReaderPalette
 import dev.mirutime.feature.reader.ReaderStyle
 import dev.mirutime.feature.reader.api.ReaderAssetPort
+import dev.mirutime.feature.reader.api.ReaderAudioPort
 import dev.mirutime.feature.tts.TtsCapabilities
 import dev.mirutime.feature.tts.TtsSettings
 import dev.mirutime.feature.tts.TtsSleepTimerState
@@ -37,7 +38,7 @@ import dev.mirutime.uikit.SheetSection
 import kotlinx.coroutines.flow.StateFlow
 
 // One reader panel at a time; every panel is the standard 70%-capped sheet.
-enum class ReaderPanel { Style, More, Translation, Tts, Memory }
+enum class ReaderPanel { Style, More, Translation, Tts, Memory, Audio }
 
 @Composable
 fun ReaderPanelHost(
@@ -52,6 +53,7 @@ fun ReaderPanelHost(
     bookUrl: String,
     onOpenRegex: (String) -> Unit,
     onOpenMemory: (() -> Unit)? = null,
+    onOpenAudio: (() -> Unit)? = null,
     mode: ReaderMode,
     onModeChange: (ReaderMode) -> Unit,
     assets: ReaderAssetPort,
@@ -67,6 +69,7 @@ fun ReaderPanelHost(
     ttsMessage: String? = null,
     ttsPreviewText: String = "",
     ttsPreviewTranslatedText: String = "",
+    audio: ReaderAudioPort? = null,
     ttsHighlight: Boolean = false,
     highlightColor: Long = ReaderStyle.Default.highlightColor,
     onTtsSettingsChange: (TtsSettings) -> Unit = {},
@@ -112,6 +115,7 @@ fun ReaderPanelHost(
                 bookUrl = bookUrl,
                 onOpenRegex = onOpenRegex,
                 onOpenMemory = onOpenMemory,
+                onOpenAudio = onOpenAudio,
                 mode = mode,
                 onModeChange = onModeChange,
                 showMode = showMode,
@@ -122,6 +126,9 @@ fun ReaderPanelHost(
         }
         ReaderPanel.Memory -> if (!manga && memoryPanel != null) {
             memoryPanel(onDismiss)
+        }
+        ReaderPanel.Audio -> if (!manga && audio != null) {
+            ReaderAudioPanel(audio = audio, onDismiss = onDismiss)
         }
         ReaderPanel.Tts -> if (!manga) {
             TtsSettingsPanel(
@@ -286,6 +293,7 @@ private fun ReaderMorePanel(
     bookUrl: String,
     onOpenRegex: (String) -> Unit,
     onOpenMemory: (() -> Unit)? = null,
+    onOpenAudio: (() -> Unit)? = null,
     mode: ReaderMode,
     onModeChange: (ReaderMode) -> Unit,
     showMode: Boolean,
@@ -311,6 +319,17 @@ private fun ReaderMorePanel(
                     onClick = {
                         onDismiss()
                         onOpenMemory()
+                    },
+                )
+            }
+            if (onOpenAudio != null) {
+                MiruActionRow(
+                    icon = Icons.Outlined.Psychology,
+                    title = "Âm thanh nền",
+                    subtitle = "BGM/SFX và âm lượng riêng",
+                    onClick = {
+                        onDismiss()
+                        onOpenAudio()
                     },
                 )
             }

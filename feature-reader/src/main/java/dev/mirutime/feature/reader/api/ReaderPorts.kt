@@ -171,6 +171,7 @@ interface ReaderUiGraph {
     val tts: dev.mirutime.feature.tts.TtsController
     val ttsCoordinator: dev.mirutime.feature.reader.session.TtsChapterCoordinator
     val ttsSessions: dev.mirutime.feature.tts.TtsSessionStore
+    val audio: ReaderAudioPort
     val ttsSessionTracker: ReaderSessionTracker?
 
     /**

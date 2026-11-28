@@ -1784,6 +1784,9 @@ fun ReaderScreen(
                 panel = ReaderPanel.Memory
             }
         } else null,
+        onOpenAudio = if (!isManga) {
+            { chromeVisible = false; panel = ReaderPanel.Audio }
+        } else null,
         mode = state.mode,
         onModeChange = store::setMode,
         assets = graph.assets,
@@ -1813,6 +1816,7 @@ fun ReaderScreen(
         ttsMessage = ttsErrorMessage,
         ttsPreviewText = ttsPreviewText,
         ttsPreviewTranslatedText = ttsPreviewTranslatedText,
+        audio = graph.audio,
         ttsHighlight = style.ttsHighlight,
         highlightColor = style.highlightColor,
         onTtsSettingsChange = graph.tts::updateSettings,

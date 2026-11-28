@@ -1,6 +1,10 @@
 package dev.mirutime.app.di
 
 import android.content.Context
+import dev.mirutime.app.features.audio.ReaderAudioController
+import dev.mirutime.feature.reader.api.ReaderAudioPort
+import dev.mirutime.feature.tts.TtsStatus
+import kotlinx.coroutines.launch
 import dev.mirutime.app.features.book.data.BookDataProvider
 import dev.mirutime.app.features.reader.data.AppReaderAssetPort
 import dev.mirutime.app.features.reader.data.AppReaderSettingsPort
@@ -167,6 +171,19 @@ class ReaderGraph(
         settingsStore = ttsSettings,
         voicePreviewer = AndroidTtsVoicePreviewer(appContext),
     )
+    val readerAudio = ReaderAudioController(appContext).also { audio ->
+        mainScope.launch {
+            tts.state.collect { state ->
+                when (state.status) {
+                    TtsStatus.Playing -> audio.onNarratorPlaying()
+                    TtsStatus.Paused -> audio.onNarratorPaused()
+                    TtsStatus.Idle, TtsStatus.Failed -> audio.onNarratorStopped()
+                    TtsStatus.Loading -> Unit
+                }
+            }
+        }
+    }
+    override val audio: ReaderAudioPort = readerAudio
     override val ttsCoordinator = TtsChapterCoordinator(
         tts = tts,
         session = session,
