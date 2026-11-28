@@ -8,6 +8,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import dev.mirutime.feature.reader.api.ReaderAudioAsset
 import dev.mirutime.feature.reader.api.ReaderAudioAssetType
+import dev.mirutime.feature.reader.api.ReaderAudioCue
 import dev.mirutime.feature.reader.api.ReaderAudioPort
 import dev.mirutime.feature.reader.api.ReaderAudioUiState
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -28,10 +29,14 @@ class ReaderAudioController(context: Context) : ReaderAudioPort, AutoCloseable {
     private var settings = ReaderAudioSettings(prefs.getBoolean("bgm_enabled", false), prefs.getBoolean("sfx_enabled", false), prefs.getFloat("bgm_volume", .18f), prefs.getFloat("sfx_volume", .24f)).normalized()
     private var assets = loadAssets()
     private var selectedBgmId: String? = prefs.getString("selected_bgm", null)
-    private val _state = MutableStateFlow(ReaderAudioUiState(settings.bgmEnabled, settings.sfxEnabled, settings.bgmVolume, settings.sfxVolume, assets, selectedBgmId))
+    private var cues = emptyList<dev.mirutime.feature.reader.api.ReaderAudioCue>()
+    private val _state = MutableStateFlow(ReaderAudioUiState(settings.bgmEnabled, settings.sfxEnabled, settings.bgmVolume, settings.sfxVolume, assets, selectedBgmId, cues))
     override val state: StateFlow<ReaderAudioUiState> = _state.asStateFlow()
     init { applySettings(); selectedBgmId?.let { id -> assets.firstOrNull { it.id == id }?.let(::setBgm) } }
-    private fun emit() { _state.value = ReaderAudioUiState(settings.bgmEnabled, settings.sfxEnabled, settings.bgmVolume, settings.sfxVolume, assets, selectedBgmId) }
+    private fun emit() { _state.value = ReaderAudioUiState(settings.bgmEnabled, settings.sfxEnabled, settings.bgmVolume, settings.sfxVolume, assets, selectedBgmId, cues) }
+    override fun addCue(chapterUrl: String, assetId: String, blockIndex: Int) { if (assets.any { it.id == assetId && it.type == ReaderAudioAssetType.Sfx }) { cues = cues + ReaderAudioCue(UUID.randomUUID().toString(), chapterUrl, assetId, ReaderAudioAssetType.Sfx, blockIndex); emit() } }
+    override fun removeCue(id: String) { cues = cues.filterNot { it.id == id }; emit() }
+    override fun previewSfx(assetId: String) { playSfx(assets.firstOrNull { it.id == assetId }) }
     private fun applySettings() { bgmPlayer.volume = if (settings.bgmEnabled) settings.bgmVolume else 0f; sfxPlayer.volume = if (settings.sfxEnabled) settings.sfxVolume else 0f; emit() }
     private fun saveSettings() { prefs.edit().putBoolean("bgm_enabled", settings.bgmEnabled).putBoolean("sfx_enabled", settings.sfxEnabled).putFloat("bgm_volume", settings.bgmVolume).putFloat("sfx_volume", settings.sfxVolume).apply() }
     override fun setBgmEnabled(enabled: Boolean) { settings = settings.copy(bgmEnabled = enabled); saveSettings(); applySettings(); if (!enabled) bgmPlayer.pause() else if (narratorPlaying) bgmPlayer.play() }
