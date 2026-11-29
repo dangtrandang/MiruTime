@@ -108,7 +108,9 @@ OpenAI-compatible mode works with OpenRouter, Mistral, DeepSeek, Ollama and any 
 
 Parallel mode displays original and translated text side by side. The language pair is resolved as book → plugin → global settings.
 
-Gemini sends the entire chapter in one request. Chapter translation has a 120-second timeout; provider request timeouts may be shorter. When translation is enabled, the reader prefetches translations for up to the next two chapters, and TTS waits for the current chapter's translation before reading it. Prefetching can improve playback continuity but may consume API quota or incur charges for chapters you never read.
+Chapter translations are cached and saved to the library after successful completion. When translation is enabled, the reader prefetches translations for up to the next two chapters, and TTS waits for the current chapter's translation before reading it. Prefetching can improve playback continuity but may consume API quota or incur charges for chapters you never read.
+
+Gemini sends the entire chapter in one request. Chapter translation has a 120-second timeout; provider request timeouts may be shorter. Response time depends on the selected provider and endpoint; slow requests may still complete successfully within the timeout.
 
 ---
 
